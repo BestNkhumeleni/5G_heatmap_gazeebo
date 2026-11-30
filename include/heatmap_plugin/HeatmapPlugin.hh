@@ -17,14 +17,7 @@
 namespace heatmap_plugin
 {
 
-struct Obstacle
-{
-    std::string name;
-    ignition::math::Vector3d position;
-    ignition::math::Vector3d size;
-    ignition::math::AxisAlignedBox bbox;
-    MaterialProperties material;
-};
+// struct Obstacle is defined in PropagationModels.hh
 
 /// Configuration for a single gNB
 struct GnbConfig
@@ -40,6 +33,8 @@ struct GnbConfig
     // Optional per-gNB overrides (if not set, use global config)
     std::optional<double> rxGainDbi;
     std::optional<double> rxHeightM;
+    // Optional sector antenna pattern (disabled = omnidirectional, original behaviour)
+    AntennaPattern pattern;
 };
 
 /// Signal combination mode for multiple gNBs
@@ -136,6 +131,11 @@ private:
     void PublishViewInfo();
     void PublishGnbList();
     
+    // Batch query: "in=<points.csv>;out=<result.csv>[;models=a,b]" on /gnb/heatmap/query_file
+    void OnQueryFile(const ignition::msgs::StringMsg &_msg);
+    void RunBatchQuery(std::string _inPath, std::string _outPath,
+                       std::vector<std::string> _models);
+
     // Signal calculation
     SignalResult CalculateSignalAtPoint(
         const ignition::math::Vector3d &rxPos,
@@ -156,6 +156,7 @@ private:
     ignition::transport::Node::Publisher viewInfoPub;
     ignition::transport::Node::Publisher gnbListPub;
     ignition::transport::Node::Publisher bestServerPub;  // Publishes dominant gNB map
+    ignition::transport::Node::Publisher queryFileDonePub;  // Batch query completion
 
     // Grid parameters
     int gridW{256};
@@ -199,6 +200,14 @@ private:
     
     // Interactive features
     bool enableClickQuery{true};
+
+    // Batch query worker
+    std::thread batchThread;
+    std::atomic<bool> batchRunning{false};
+
+    // SDF appearance -> RF material mapping (used when propConfig.useObstacleMaterials)
+    MaterialMapping materialMapping;
+    std::atomic<bool> materialsDirty{false};
     
     // Color palette for gNB identification (up to 8 distinct colors)
     static constexpr int MAX_GNB_COLORS = 8;

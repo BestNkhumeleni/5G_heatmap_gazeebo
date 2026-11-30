@@ -1,5 +1,4 @@
 #include "heatmap_plugin/PropagationModels.hh"
-#include "heatmap_plugin/HeatmapPlugin.hh"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -9,6 +8,7 @@ namespace heatmap_plugin
 
 // Speed of light
 constexpr double C = 299792458.0;
+constexpr double kPi = 3.14159265358979323846;
 
 // ============================================================================
 // Utility Functions
@@ -113,6 +113,123 @@ int IPropagationModel::CountWallPenetrations(
     return count;
 }
 
+double IPropagationModel::PenetrationLossDb(
+    const ignition::math::Vector3d& from,
+    const ignition::math::Vector3d& to,
+    const std::vector<Obstacle>& obstacles,
+    const PropagationConfig& config)
+{
+    // Original behaviour: identical arithmetic (count x default loss)
+    if (!config.useObstacleMaterials)
+        return CountWallPenetrations(from, to, obstacles) *
+               config.defaultMaterial.penetrationLoss_dB;
+
+    auto dir = to - from;
+    double length = dir.Length();
+    if (length < 0.01) return 0.0;
+    dir /= length;
+
+    double loss = 0.0;
+    for (const auto& obs : obstacles)
+    {
+        double tMin, tMax;
+        if (RayIntersectsAABB(from, dir, length, obs.bbox, tMin, tMax))
+        {
+            if (tMin > 0.01 && tMin < length - 0.01)
+                loss += obs.material.penetrationLoss_dB;
+        }
+    }
+    return loss;
+}
+
+// ============================================================================
+// Antenna pattern and SDF appearance -> material mapping
+// ============================================================================
+
+double AntennaPatternGainDb(const AntennaPattern& pattern,
+                            const ignition::math::Vector3d& txPos,
+                            const ignition::math::Vector3d& rxPos)
+{
+    if (!pattern.enabled) return 0.0;
+    const double dx = rxPos.X() - txPos.X();
+    const double dy = rxPos.Y() - txPos.Y();
+    const double dz = rxPos.Z() - txPos.Z();
+    const double rad2deg = 180.0 / kPi;
+
+    // Horizontal: A_H = -min(12 (phi / phi_3dB)^2, A_m)
+    double phi = std::atan2(dy, dx) * rad2deg - pattern.boresightDeg;
+    phi = std::fmod(phi + 180.0, 360.0);
+    if (phi < 0.0) phi += 360.0;
+    phi -= 180.0;
+    const double hpbw = std::max(pattern.hpbwDeg, 1e-3);
+    double aH = -std::min(12.0 * (phi / hpbw) * (phi / hpbw), pattern.maxAttenDb);
+    if (pattern.vbwDeg <= 0.0) return aH;
+
+    // Vertical: A_V = -min(12 ((e - tilt) / theta_3dB)^2, SLA_V), e = depression angle
+    const double d2 = std::sqrt(dx * dx + dy * dy);
+    const double e = std::atan2(-dz, d2) * rad2deg;
+    const double t = (e - pattern.downtiltDeg) / pattern.vbwDeg;
+    const double aV = -std::min(12.0 * t * t, pattern.slaVDb);
+    return -std::min(-(aH + aV), pattern.maxAttenDb);
+}
+
+MaterialProperties MaterialFromAppearance(double r, double g, double b, double opacity,
+                                          double specular, double frequencyHz,
+                                          const MaterialMapping& mapping)
+{
+    const double f = frequencyHz / 1e9;
+    const double maxc = std::max({r, g, b});
+    const double minc = std::min({r, g, b});
+
+    MaterialProperties m;
+    double base;
+    if (g - std::max(r, b) > 0.08 && opacity < 0.999)
+    {
+        // thesis 3.4.1: semi-transparent models represent vegetation / penetrable objects
+        m.name = "vegetation";
+        base = mapping.vegetationDb;
+    }
+    else if (b - std::max(r, g) > 0.08)
+    {
+        m.name = "glass";
+        base = mapping.glassDb >= 0.0 ? mapping.glassDb : 2.0 + 0.2 * f;
+    }
+    else if (maxc - minc < 0.12)
+    {
+        if (specular >= 0.8)
+        {
+            m.name = "metal";
+            base = mapping.metalDb;
+        }
+        else
+        {
+            m.name = "concrete";
+            base = mapping.concreteDb >= 0.0 ? mapping.concreteDb : 5.0 + 4.0 * f;
+        }
+    }
+    else if (r - g > 0.15 && r - b > 0.15)
+    {
+        m.name = "brick";  // no TR 38.901 entry: concrete formula
+        base = mapping.concreteDb >= 0.0 ? mapping.concreteDb : 5.0 + 4.0 * f;
+    }
+    else if (r >= g && g >= b)
+    {
+        m.name = "wood";
+        base = mapping.woodDb >= 0.0 ? mapping.woodDb : 4.85 + 0.12 * f;
+    }
+    else
+    {
+        m.name = "concrete";
+        base = mapping.concreteDb >= 0.0 ? mapping.concreteDb : 5.0 + 4.0 * f;
+    }
+
+    const double a = std::clamp(opacity, 0.0, 1.0);
+    m.penetrationLoss_dB = (a >= 0.999) ? base : base * a;
+    m.reflectionCoeff = std::clamp(specular, 0.05, 0.99);
+    m.absorptionCoeff = 1.0 - m.reflectionCoeff;
+    return m;
+}
+
 // ============================================================================
 // Free Space Model
 // ============================================================================
@@ -135,8 +252,7 @@ double FreeSpaceModel::CalculateReceivedPower(
     double pathLoss = FSPL_dB(distance, config.frequencyHz);
     
     // FSPL doesn't have NLOS variant, so we add wall penetration loss
-    int walls = CountWallPenetrations(txPos, rxPos, obstacles);
-    pathLoss += walls * config.defaultMaterial.penetrationLoss_dB;
+    pathLoss += PenetrationLossDb(txPos, rxPos, obstacles, config);
     
     // Check if inside obstacle
     for (const auto& obs : obstacles)
@@ -557,8 +673,7 @@ std::vector<RayPath> RayTracingModel::FindPaths(
         if (hit.hit && hit.distance < directDist - 0.1)
         {
             // Ray tracing uses explicit wall penetration loss
-            int walls = IPropagationModel::CountWallPenetrations(txPos, rxPos, obstacles);
-            direct.pathLoss_dB += walls * config.defaultMaterial.penetrationLoss_dB;
+            direct.pathLoss_dB += IPropagationModel::PenetrationLossDb(txPos, rxPos, obstacles, config);
         }
         
         paths.push_back(direct);
@@ -579,6 +694,12 @@ std::vector<RayPath> RayTracingModel::FindPaths(
             
             for (const auto& [planePoint, planeNormal] : faces)
             {
+                // Strict mode: tx and rx must both be in front of this face
+                if (config.strictReflections &&
+                    ((txPos - planePoint).Dot(planeNormal) <= 0.0 ||
+                     (rxPos - planePoint).Dot(planeNormal) <= 0.0))
+                    continue;
+
                 auto reflPoint = CalculateReflectionPoint(txPos, rxPos, planePoint, planeNormal);
                 
                 // Check if reflection point is on the building face
@@ -606,6 +727,12 @@ std::vector<RayPath> RayTracingModel::FindPaths(
                 double d2 = reflPoint.Distance(rxPos);
                 
                 if (d1 < 0.5 || d2 < 0.5) continue;
+
+                // Strict mode: both legs must be unobstructed
+                if (config.strictReflections &&
+                    (!IPropagationModel::IsLineOfSight(txPos, reflPoint, obstacles) ||
+                     !IPropagationModel::IsLineOfSight(reflPoint, rxPos, obstacles)))
+                    continue;
                 
                 RayPath reflected;
                 reflected.type = RayPath::Type::REFLECTED;
@@ -615,7 +742,9 @@ std::vector<RayPath> RayTracingModel::FindPaths(
                 
                 // Path loss = FSPL for total distance + reflection loss
                 reflected.pathLoss_dB = FreeSpaceModel::FSPL_dB(reflected.totalDistance, config.frequencyHz);
-                reflected.pathLoss_dB += 10.0 * std::log10(1.0 / (config.defaultMaterial.reflectionCoeff * config.defaultMaterial.reflectionCoeff));
+                const double gamma = config.useObstacleMaterials ? obs.material.reflectionCoeff
+                                                                 : config.defaultMaterial.reflectionCoeff;
+                reflected.pathLoss_dB += 10.0 * std::log10(1.0 / (gamma * gamma));
                 
                 // Only add if path loss is reasonable
                 if (reflected.pathLoss_dB < 200.0)
@@ -678,6 +807,90 @@ double RayTracingModel::CalculateReceivedPower(
 // Hybrid Model
 // ============================================================================
 
+// ============================================================================
+// 3GPP RMa Model (TR 38.901 Table 7.4.1-1)
+// ============================================================================
+
+double ThreeGPPRMaModel::LosPathLoss(double d3, double d2, double frequencyHz,
+                                     double hBS, double hUT, double h)
+{
+    const double fc = frequencyHz / 1e9;
+    const double dBP = 2.0 * kPi * hBS * hUT * frequencyHz / C;
+    const double a1 = std::min(0.03 * std::pow(h, 1.72), 10.0);
+    const double a2 = std::min(0.044 * std::pow(h, 1.72), 14.77);
+    auto pl1 = [&](double d) {
+        return 20.0 * std::log10(40.0 * kPi * d * fc / 3.0) + a1 * std::log10(d) - a2 +
+               0.002 * std::log10(h) * d;
+    };
+    if (d2 <= dBP)
+        return pl1(d3);
+    return pl1(dBP) + 40.0 * std::log10(d3 / dBP);
+}
+
+double ThreeGPPRMaModel::NlosPathLoss(double d3, double d2, double frequencyHz,
+                                      double hBS, double hUT, double h, double W)
+{
+    const double fc = frequencyHz / 1e9;
+    const double plNlos = 161.04 - 7.1 * std::log10(W) + 7.5 * std::log10(h) -
+        (24.37 - 3.7 * (h / hBS) * (h / hBS)) * std::log10(hBS) +
+        (43.42 - 3.1 * std::log10(hBS)) * (std::log10(d3) - 3.0) +
+        20.0 * std::log10(fc) -
+        (3.2 * std::pow(std::log10(11.75 * hUT), 2.0) - 4.97);
+    return std::max(LosPathLoss(d3, d2, frequencyHz, hBS, hUT, h), plNlos);
+}
+
+double ThreeGPPRMaModel::CalculateReceivedPower(
+    const ignition::math::Vector3d& txPos,
+    const ignition::math::Vector3d& rxPos,
+    const std::vector<Obstacle>& obstacles,
+    const PropagationConfig& config)
+{
+    for (const auto& obs : obstacles)
+    {
+        if (obs.bbox.Contains(rxPos))
+            return -150.0;
+    }
+
+    double dx = rxPos.X() - txPos.X();
+    double dy = rxPos.Y() - txPos.Y();
+    double dz = rxPos.Z() - txPos.Z();
+    double distance2D = std::sqrt(dx * dx + dy * dy);
+    double distance3D = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (distance3D < 1.0) distance3D = 1.0;
+    if (distance2D < 1.0) distance2D = 1.0;
+
+    const double hBS = std::max(config.txHeightM, 1.0);
+    const double hUT = std::max(config.rxHeightM, 0.1);
+    const double h = std::max(config.rmaAvgBuildingHeightM, 0.1);
+    const double W = std::max(config.rmaStreetWidthM, 0.1);
+
+    bool isLOS = IsLineOfSight(txPos, rxPos, obstacles);
+    double pathLoss;
+    double shadowingStd;
+    if (isLOS)
+    {
+        pathLoss = LosPathLoss(distance3D, distance2D, config.frequencyHz, hBS, hUT, h);
+        const double dBP = 2.0 * kPi * hBS * hUT * config.frequencyHz / C;
+        shadowingStd = (distance2D <= dBP) ? 4.0 : 6.0;
+    }
+    else
+    {
+        pathLoss = NlosPathLoss(distance3D, distance2D, config.frequencyHz, hBS, hUT, h, W);
+        shadowingStd = 8.0;
+    }
+
+    double shadowing = 0.0;
+    if (config.includeShadowing)
+    {
+        std::normal_distribution<double> dist(0.0, shadowingStd);
+        shadowing = dist(rng_);
+    }
+
+    double rxPower = config.txPowerDbm + config.txAntennaGainDbi +
+                     config.rxAntennaGainDbi - pathLoss + shadowing;
+    return std::clamp(rxPower, -150.0, config.txPowerDbm);
+}
+
 double HybridModel::CalculateReceivedPower(
     const ignition::math::Vector3d& txPos,
     const ignition::math::Vector3d& rxPos,
@@ -703,6 +916,59 @@ double HybridModel::CalculateReceivedPower(
 // Factory
 // ============================================================================
 
+double GnbReceivedPowerDbm(IPropagationModel& model,
+                           const ignition::math::Vector3d& gnbPos,
+                           double txPowerDbm, double txGainDbi, double frequencyHz,
+                           const AntennaPattern& pattern,
+                           const ignition::math::Vector3d& rxPos,
+                           const std::vector<Obstacle>& obstacles,
+                           const PropagationConfig& baseConfig)
+{
+    PropagationConfig gnbConfig = baseConfig;
+    gnbConfig.txPowerDbm = txPowerDbm;
+    gnbConfig.txAntennaGainDbi = txGainDbi;
+    gnbConfig.frequencyHz = frequencyHz;
+    gnbConfig.txHeightM = gnbPos.Z();
+
+    double signalDbm = model.CalculateReceivedPower(gnbPos, rxPos, obstacles, gnbConfig);
+    if (pattern.enabled)
+        signalDbm = std::max(-150.0, signalDbm + AntennaPatternGainDb(pattern, gnbPos, rxPos));
+    return signalDbm;
+}
+
+bool ParsePropagationModelName(const std::string& name, PropagationModel& model)
+{
+    if (name == "free_space" || name == "fspl")
+        model = PropagationModel::FREE_SPACE;
+    else if (name == "3gpp_umi" || name == "umi")
+        model = PropagationModel::THREE_GPP_UMI;
+    else if (name == "3gpp_uma" || name == "uma")
+        model = PropagationModel::THREE_GPP_UMA;
+    else if (name == "ray_tracing" || name == "raytracing")
+        model = PropagationModel::RAY_TRACING;
+    else if (name == "hybrid")
+        model = PropagationModel::HYBRID;
+    else if (name == "3gpp_rma" || name == "rma")
+        model = PropagationModel::THREE_GPP_RMA;
+    else
+        return false;
+    return true;
+}
+
+std::string PropagationModelToken(PropagationModel model)
+{
+    switch (model)
+    {
+        case PropagationModel::FREE_SPACE: return "free_space";
+        case PropagationModel::THREE_GPP_UMI: return "3gpp_umi";
+        case PropagationModel::THREE_GPP_UMA: return "3gpp_uma";
+        case PropagationModel::RAY_TRACING: return "ray_tracing";
+        case PropagationModel::HYBRID: return "hybrid";
+        case PropagationModel::THREE_GPP_RMA: return "3gpp_rma";
+        default: return "unknown";
+    }
+}
+
 std::unique_ptr<IPropagationModel> PropagationModelFactory::Create(PropagationModel type)
 {
     switch (type)
@@ -717,6 +983,8 @@ std::unique_ptr<IPropagationModel> PropagationModelFactory::Create(PropagationMo
             return std::make_unique<RayTracingModel>();
         case PropagationModel::HYBRID:
             return std::make_unique<HybridModel>();
+        case PropagationModel::THREE_GPP_RMA:
+            return std::make_unique<ThreeGPPRMaModel>();
         default:
             return std::make_unique<FreeSpaceModel>();
     }
@@ -731,6 +999,7 @@ std::string PropagationModelFactory::GetModelName(PropagationModel type)
         case PropagationModel::THREE_GPP_UMA: return "3GPP UMa (TR 38.901)";
         case PropagationModel::RAY_TRACING: return "Ray Tracing";
         case PropagationModel::HYBRID: return "Hybrid (3GPP + Ray Tracing)";
+        case PropagationModel::THREE_GPP_RMA: return "3GPP RMa (TR 38.901)";
         default: return "Unknown";
     }
 }
@@ -742,7 +1011,8 @@ std::vector<PropagationModel> PropagationModelFactory::GetAvailableModels()
         PropagationModel::THREE_GPP_UMI,
         PropagationModel::THREE_GPP_UMA,
         PropagationModel::RAY_TRACING,
-        PropagationModel::HYBRID
+        PropagationModel::HYBRID,
+        PropagationModel::THREE_GPP_RMA
     };
 }
 

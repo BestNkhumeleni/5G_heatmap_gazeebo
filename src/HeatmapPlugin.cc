@@ -10,6 +10,8 @@
 #include <ignition/gazebo/components/Name.hh>
 #include <ignition/gazebo/components/Static.hh>
 #include <ignition/gazebo/components/ParentEntity.hh>
+#include <ignition/gazebo/components/Material.hh>
+#include <ignition/gazebo/components/Transparency.hh>
 #include <ignition/gazebo/Util.hh>
 #include <ignition/msgs/image.pb.h>
 #include <ignition/msgs/stringmsg.pb.h>
@@ -26,16 +28,57 @@
 #include <cmath>
 #include <algorithm>
 #include <sstream>
+#include <fstream>
+#include <iomanip>
+#include <chrono>
+#include <stdexcept>
+#include <unordered_map>
 
 using namespace heatmap_plugin;
 using namespace ignition;
 using namespace ignition::gazebo;
+
+namespace
+{
+/// Appearance of a visual, used for the SDF -> RF material mapping
+struct VisualLook
+{
+    double r{0.5}, g{0.5}, b{0.5}, a{1.0}, specular{0.0}, transparency{0.0};
+};
+
+std::string PoseKey(Entity _link, const math::Vector3d &_p)
+{
+    return std::to_string(_link) + ":" + std::to_string(std::llround(_p.X() * 100.0)) + ":" +
+           std::to_string(std::llround(_p.Y() * 100.0)) + ":" +
+           std::to_string(std::llround(_p.Z() * 100.0));
+}
+
+std::string Trim(const std::string &_s)
+{
+    const auto b = _s.find_first_not_of(" \t\r\n\"");
+    if (b == std::string::npos) return "";
+    const auto e = _s.find_last_not_of(" \t\r\n\"");
+    return _s.substr(b, e - b + 1);
+}
+
+std::vector<std::string> SplitCsv(const std::string &_line, char _sep = ',')
+{
+    std::vector<std::string> out;
+    std::string item;
+    std::istringstream iss(_line);
+    while (std::getline(iss, item, _sep))
+        out.push_back(Trim(item));
+    return out;
+}
+}  // namespace
 
 HeatmapPlugin::~HeatmapPlugin()
 {
     running = false;
     if (worker.joinable())
         worker.join();
+    if (batchThread.joinable())
+        batchThread.join();
 }
 
 void HeatmapPlugin::Configure(
@@ -98,17 +141,62 @@ void HeatmapPlugin::Configure(
     if (sdf->HasElement("propagation_model"))
         modelName = sdf->Get<std::string>("propagation_model");
     
-    if (modelName == "free_space" || modelName == "fspl")
-        propConfig.model = PropagationModel::FREE_SPACE;
-    else if (modelName == "3gpp_umi" || modelName == "umi")
-        propConfig.model = PropagationModel::THREE_GPP_UMI;
-    else if (modelName == "3gpp_uma" || modelName == "uma")
-        propConfig.model = PropagationModel::THREE_GPP_UMA;
-    else if (modelName == "ray_tracing" || modelName == "raytracing")
-        propConfig.model = PropagationModel::RAY_TRACING;
-    else if (modelName == "hybrid")
-        propConfig.model = PropagationModel::HYBRID;
-    
+    {
+        PropagationModel parsed;
+        if (ParsePropagationModelName(modelName, parsed))
+            propConfig.model = parsed;
+        else
+            ignwarn << "Unknown propagation_model '" << modelName << "', keeping default" << std::endl;
+    }
+
+    // ---- Opt-in model options (defaults keep the original behaviour) ----
+    if (sdf->HasElement("rt_strict_reflections"))
+        propConfig.strictReflections = sdf->Get<bool>("rt_strict_reflections");
+    if (sdf->HasElement("use_sdf_materials"))
+        propConfig.useObstacleMaterials = sdf->Get<bool>("use_sdf_materials");
+    if (sdf->HasElement("material_loss_concrete_db"))
+        materialMapping.concreteDb = sdf->Get<double>("material_loss_concrete_db");
+    if (sdf->HasElement("material_loss_glass_db"))
+        materialMapping.glassDb = sdf->Get<double>("material_loss_glass_db");
+    if (sdf->HasElement("material_loss_wood_db"))
+        materialMapping.woodDb = sdf->Get<double>("material_loss_wood_db");
+    if (sdf->HasElement("material_loss_metal_db"))
+        materialMapping.metalDb = sdf->Get<double>("material_loss_metal_db");
+    if (sdf->HasElement("material_loss_vegetation_db"))
+        materialMapping.vegetationDb = sdf->Get<double>("material_loss_vegetation_db");
+    if (sdf->HasElement("rma_avg_building_height"))
+        propConfig.rmaAvgBuildingHeightM = sdf->Get<double>("rma_avg_building_height");
+    if (sdf->HasElement("rma_street_width"))
+        propConfig.rmaStreetWidthM = sdf->Get<double>("rma_street_width");
+
+    // Sector antenna pattern defaults (a gNB only gets a pattern if it has a boresight)
+    AntennaPattern patternDefaults;
+    if (sdf->HasElement("sector_hpbw_deg"))
+        patternDefaults.hpbwDeg = sdf->Get<double>("sector_hpbw_deg");
+    if (sdf->HasElement("sector_max_atten_db"))
+        patternDefaults.maxAttenDb = sdf->Get<double>("sector_max_atten_db");
+    if (sdf->HasElement("sector_downtilt_deg"))
+        patternDefaults.downtiltDeg = sdf->Get<double>("sector_downtilt_deg");
+    if (sdf->HasElement("sector_vbw_deg"))
+        patternDefaults.vbwDeg = sdf->Get<double>("sector_vbw_deg");
+    auto readPattern = [&](const std::string &_prefix, AntennaPattern &_pat)
+    {
+        _pat = patternDefaults;
+        if (sdf->HasElement(_prefix + "boresight_deg"))
+        {
+            _pat.enabled = true;
+            _pat.boresightDeg = sdf->Get<double>(_prefix + "boresight_deg");
+        }
+        if (sdf->HasElement(_prefix + "hpbw_deg"))
+            _pat.hpbwDeg = sdf->Get<double>(_prefix + "hpbw_deg");
+        if (sdf->HasElement(_prefix + "max_atten_db"))
+            _pat.maxAttenDb = sdf->Get<double>(_prefix + "max_atten_db");
+        if (sdf->HasElement(_prefix + "downtilt_deg"))
+            _pat.downtiltDeg = sdf->Get<double>(_prefix + "downtilt_deg");
+        if (sdf->HasElement(_prefix + "vbw_deg"))
+            _pat.vbwDeg = sdf->Get<double>(_prefix + "vbw_deg");
+    };
+
     // Shadowing
     if (sdf->HasElement("include_shadowing"))
         propConfig.includeShadowing = sdf->Get<bool>("include_shadowing");
@@ -154,6 +242,7 @@ void HeatmapPlugin::Configure(
         gnb.txPowerDbm = propConfig.txPowerDbm;
         gnb.txGainDbi = propConfig.txAntennaGainDbi;
         gnb.frequencyHz = propConfig.frequencyHz;
+        readPattern("gnb_", gnb.pattern);
         gnbConfigs.push_back(gnb);
         
         ignmsg << "Loaded legacy gNB from gnb_pose at (" 
@@ -234,6 +323,9 @@ void HeatmapPlugin::Configure(
             gnb.enabled = sdf->Get<bool>(enabledElem);
         else
             gnb.enabled = true;
+
+        // Optional sector pattern: gnb_N_boresight_deg (+ hpbw_deg, max_atten_db, ...)
+        readPattern(prefix, gnb.pattern);
         
         gnbConfigs.push_back(gnb);
         
@@ -273,6 +365,7 @@ void HeatmapPlugin::Configure(
     viewInfoPub = node.Advertise<msgs::StringMsg>("/gnb/heatmap/view_info");
     gnbListPub = node.Advertise<msgs::StringMsg>("/gnb/heatmap/gnb_list");
     bestServerPub = node.Advertise<msgs::Image>("/gnb/heatmap/best_server");
+    queryFileDonePub = node.Advertise<msgs::StringMsg>("/gnb/heatmap/query_file_done");
 
     // Setup subscribers - model/config
     node.Subscribe("/gnb/heatmap/set_model", &HeatmapPlugin::OnModelChangeRequest, this);
@@ -282,6 +375,7 @@ void HeatmapPlugin::Configure(
     // Legacy single gNB (moves gNB 0)
     node.Subscribe("/gnb/heatmap/set_position", &HeatmapPlugin::OnGnbPoseChange, this);
     node.Subscribe("/gnb/heatmap/query_position", &HeatmapPlugin::OnMouseClick, this);
+    node.Subscribe("/gnb/heatmap/query_file", &HeatmapPlugin::OnQueryFile, this);
     
     // Multi-gNB management
     node.Subscribe("/gnb/heatmap/add_gnb", &HeatmapPlugin::OnAddGnb, this);
@@ -307,6 +401,8 @@ void HeatmapPlugin::Configure(
     ignmsg << "  Signal Combine Mode: " << 
         (combineMode == SignalCombineMode::BEST_SERVER ? "Best Server" :
          combineMode == SignalCombineMode::SUM_POWER ? "Sum Power" : "SINR") << std::endl;
+    ignmsg << "  Strict RT reflections: " << (propConfig.strictReflections ? "on" : "off")
+           << ", SDF materials: " << (propConfig.useObstacleMaterials ? "on" : "off") << std::endl;
     ignmsg << "  Number of gNBs: " << gnbConfigs.size() << std::endl;
     for (const auto& gnb : gnbConfigs)
     {
@@ -325,6 +421,7 @@ void HeatmapPlugin::Configure(
     ignmsg << "  /gnb/heatmap/disable_gnb - Disable gNB by ID" << std::endl;
     ignmsg << "  /gnb/heatmap/list_gnbs - List all gNBs" << std::endl;
     ignmsg << "  /gnb/heatmap/set_combine_mode - best_server/sum_power/sinr" << std::endl;
+    ignmsg << "  /gnb/heatmap/query_file - batch query \"in=pts.csv;out=res.csv;models=a,b\"" << std::endl;
 
     UpdateObstacles(_ecm);
 
@@ -488,6 +585,21 @@ void HeatmapPlugin::OnUpdateGnb(const msgs::StringMsg &_msg)
                         gnb.name = value;
                     else if (key == "enabled")
                         gnb.enabled = (value == "true" || value == "1");
+                    else if (key == "boresight")
+                    {
+                        gnb.pattern.enabled = true;
+                        gnb.pattern.boresightDeg = std::stod(value);
+                    }
+                    else if (key == "hpbw")
+                        gnb.pattern.hpbwDeg = std::stod(value);
+                    else if (key == "max_atten")
+                        gnb.pattern.maxAttenDb = std::stod(value);
+                    else if (key == "downtilt")
+                        gnb.pattern.downtiltDeg = std::stod(value);
+                    else if (key == "vbw")
+                        gnb.pattern.vbwDeg = std::stod(value);
+                    else if (key == "omni")
+                        gnb.pattern.enabled = !(value == "true" || value == "1");
                     
                     ignmsg << "Updated gNB [" << targetId << "] " << key << " = " << value << std::endl;
                 }
@@ -632,15 +744,9 @@ SignalResult HeatmapPlugin::CalculateSignalAtPoint(
     {
         if (!gnb.enabled) continue;
         
-        // Create per-gNB config
-        PropagationConfig gnbConfig = config;
-        gnbConfig.txPowerDbm = gnb.txPowerDbm;
-        gnbConfig.txAntennaGainDbi = gnb.txGainDbi;
-        gnbConfig.frequencyHz = gnb.frequencyHz;
-        gnbConfig.txHeightM = gnb.position.Z();
-        
-        double signalDbm = model->CalculateReceivedPower(
-            gnb.position, rxPos, obstacles, gnbConfig);
+        // Per-gNB power/gain/frequency/height (+ optional sector pattern)
+        double signalDbm = GnbReceivedPowerDbm(*model, gnb.position, gnb.txPowerDbm,
+            gnb.txGainDbi, gnb.frequencyHz, gnb.pattern, rxPos, obstacles, config);
         
         result.allSignals.push_back({gnb.id, signalDbm});
         
@@ -776,17 +882,7 @@ void HeatmapPlugin::OnModelChangeRequest(const msgs::StringMsg &_msg)
     std::string modelName = _msg.data();
     PropagationModel newModel = propConfig.model;
     
-    if (modelName == "free_space" || modelName == "fspl")
-        newModel = PropagationModel::FREE_SPACE;
-    else if (modelName == "3gpp_umi" || modelName == "umi")
-        newModel = PropagationModel::THREE_GPP_UMI;
-    else if (modelName == "3gpp_uma" || modelName == "uma")
-        newModel = PropagationModel::THREE_GPP_UMA;
-    else if (modelName == "ray_tracing" || modelName == "raytracing")
-        newModel = PropagationModel::RAY_TRACING;
-    else if (modelName == "hybrid")
-        newModel = PropagationModel::HYBRID;
-    else
+    if (!ParsePropagationModelName(modelName, newModel))
     {
         ignwarn << "Unknown propagation model: " << modelName << std::endl;
         return;
@@ -835,7 +931,21 @@ void HeatmapPlugin::OnConfigUpdate(const msgs::StringMsg &_msg)
                 propConfig.includeShadowing = (value == "true" || value == "1");
             else if (key == "max_reflections")
                 propConfig.maxReflections = std::stoi(value);
+            else if (key == "strict_reflections")
+                propConfig.strictReflections = (value == "true" || value == "1" || value == "on");
+            else if (key == "sdf_materials")
+            {
+                propConfig.useObstacleMaterials = (value == "true" || value == "1" || value == "on");
+                materialsDirty = true;
+            }
+            else if (key == "rma_h")
+                propConfig.rmaAvgBuildingHeightM = std::stod(value);
+            else if (key == "rma_w")
+                propConfig.rmaStreetWidthM = std::stod(value);
             
+            if (key == "frequency")
+                materialsDirty = true;  // material losses are frequency dependent
+
             ignmsg << "Config updated: " << key << " = " << value << std::endl;
         }
         catch (const std::exception& e)
@@ -916,6 +1026,183 @@ void HeatmapPlugin::QuerySignalAtPosition(const math::Vector3d &_pos)
     queryResultPub.Publish(resultMsg);
 }
 
+// ============================================================================
+// Batch Query (CSV in -> CSV out)
+// ============================================================================
+
+void HeatmapPlugin::OnQueryFile(const msgs::StringMsg &_msg)
+{
+    // "in=/abs/points.csv;out=/abs/result.csv[;models=3gpp_uma,ray_tracing]"
+    std::string inPath, outPath;
+    std::vector<std::string> models;
+    std::istringstream iss(_msg.data());
+    std::string token;
+    while (std::getline(iss, token, ';'))
+    {
+        auto pos = token.find('=');
+        if (pos == std::string::npos) continue;
+        const std::string key = Trim(token.substr(0, pos));
+        const std::string value = Trim(token.substr(pos + 1));
+        if (key == "in")
+            inPath = value;
+        else if (key == "out")
+            outPath = value;
+        else if (key == "models" || key == "model")
+        {
+            for (const auto &m : SplitCsv(value))
+                if (!m.empty()) models.push_back(m);
+        }
+    }
+
+    msgs::StringMsg reply;
+    if (inPath.empty() || outPath.empty())
+    {
+        reply.set_data("status=error;reason=expected in=<points.csv>;out=<result.csv>");
+        queryFileDonePub.Publish(reply);
+        return;
+    }
+    if (batchRunning.exchange(true))
+    {
+        reply.set_data("status=busy;out=" + outPath);
+        queryFileDonePub.Publish(reply);
+        return;
+    }
+    if (batchThread.joinable())
+        batchThread.join();
+    batchThread = std::thread(&HeatmapPlugin::RunBatchQuery, this, inPath, outPath, models);
+}
+
+void HeatmapPlugin::RunBatchQuery(std::string _inPath, std::string _outPath,
+                                  std::vector<std::string> _models)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    std::ostringstream done;
+    try
+    {
+        std::ifstream in(_inPath);
+        if (!in)
+            throw std::runtime_error("cannot open " + _inPath);
+        std::string line;
+        if (!std::getline(in, line))
+            throw std::runtime_error("empty file " + _inPath);
+
+        const auto header = SplitCsv(line);
+        int ix = -1, iy = -1, ih = -1, iid = -1;
+        for (size_t i = 0; i < header.size(); ++i)
+        {
+            std::string h = header[i];
+            std::transform(h.begin(), h.end(), h.begin(), ::tolower);
+            if (h == "x") ix = static_cast<int>(i);
+            else if (h == "y") iy = static_cast<int>(i);
+            else if (h == "rx_h") ih = static_cast<int>(i);
+            else if (h == "point_id") iid = static_cast<int>(i);
+        }
+        if (ix < 0 || iy < 0)
+            throw std::runtime_error("header needs x and y columns");
+
+        struct Point
+        {
+            std::string id, xs, ys;
+            double x{0.0}, y{0.0}, h{0.0};
+            bool hasH{false};
+        };
+        std::vector<Point> pts;
+        while (std::getline(in, line))
+        {
+            if (Trim(line).empty()) continue;
+            const auto f = SplitCsv(line);
+            const int n = static_cast<int>(f.size());
+            if (n <= std::max(ix, iy)) continue;
+            Point p;
+            p.xs = f[ix];
+            p.ys = f[iy];
+            p.x = std::stod(p.xs);
+            p.y = std::stod(p.ys);
+            p.id = (iid >= 0 && iid < n) ? f[iid] : std::to_string(pts.size());
+            p.hasH = (ih >= 0 && ih < n && !f[ih].empty());
+            p.h = p.hasH ? std::stod(f[ih]) : 0.0;
+            pts.push_back(p);
+        }
+
+        std::vector<GnbConfig> localGnbs;
+        std::vector<Obstacle> localObstacles;
+        PropagationConfig localConfig;
+        {
+            std::lock_guard<std::mutex> lock1(gnbMutex);
+            std::lock_guard<std::mutex> lock2(obstacleMutex);
+            std::lock_guard<std::mutex> lock3(modelMutex);
+            localGnbs = gnbConfigs;
+            localObstacles = obstacles;
+            localConfig = propConfig;
+        }
+        if (_models.empty())
+            _models.push_back(PropagationModelToken(localConfig.model));
+
+        std::ofstream out(_outPath);
+        if (!out)
+            throw std::runtime_error("cannot write " + _outPath);
+        out << "point_id,x,y,rx_h,model,gnb_name,signal_dbm,is_best\n";
+        out << std::fixed << std::setprecision(3);
+
+        size_t rows = 0;
+        for (const auto &modelName : _models)
+        {
+            PropagationModel type;
+            if (!ParsePropagationModelName(modelName, type))
+                throw std::runtime_error("unknown model " + modelName);
+            auto model = PropagationModelFactory::Create(type);
+            PropagationConfig cfg = localConfig;
+            cfg.model = type;
+            for (const auto &p : pts)
+            {
+                if (!running)
+                    throw std::runtime_error("plugin shutting down");
+                PropagationConfig pcfg = cfg;
+                if (p.hasH)
+                    pcfg.rxHeightM = p.h;
+                math::Vector3d rxPos(p.x, p.y, pcfg.rxHeightM);
+                auto result = CalculateSignalAtPoint(rxPos, localGnbs, localObstacles,
+                                                     pcfg, model.get());
+                for (const auto &[id, signal] : result.allSignals)
+                {
+                    std::string name = "gNB_" + std::to_string(id);
+                    for (const auto &g : localGnbs)
+                    {
+                        if (g.id == id)
+                        {
+                            name = g.name;
+                            break;
+                        }
+                    }
+                    out << p.id << ',' << p.xs << ',' << p.ys << ',' << pcfg.rxHeightM << ','
+                        << modelName << ',' << name << ',' << signal << ','
+                        << (id == result.bestGnbId ? 1 : 0) << '\n';
+                    ++rows;
+                }
+            }
+        }
+        out.close();
+
+        const double secs = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+        done << std::fixed << std::setprecision(2) << "status=ok;out=" << _outPath
+             << ";points=" << pts.size() << ";rows=" << rows << ";seconds=" << secs;
+        ignmsg << "Batch query: " << pts.size() << " points x " << _models.size()
+               << " model(s) -> " << _outPath << " (" << secs << " s)" << std::endl;
+    }
+    catch (const std::exception &e)
+    {
+        done.str("");
+        done << "status=error;out=" << _outPath << ";reason=" << e.what();
+        ignwarn << "Batch query failed: " << e.what() << std::endl;
+    }
+
+    msgs::StringMsg msg;
+    msg.set_data(done.str());
+    queryFileDonePub.Publish(msg);
+    batchRunning = false;
+}
+
 void HeatmapPlugin::PublishStatus()
 {
     std::ostringstream oss;
@@ -932,7 +1219,10 @@ void HeatmapPlugin::PublishStatus()
         << "rx_height=" << propConfig.rxHeightM << ";"
         << "wall_loss=" << propConfig.defaultMaterial.penetrationLoss_dB << ";"
         << "obstacles=" << obstacles.size() << ";"
-        << "shadowing=" << (propConfig.includeShadowing ? "true" : "false");
+        << "shadowing=" << (propConfig.includeShadowing ? "true" : "false") << ";"
+        << "strict_reflections=" << (propConfig.strictReflections ? "true" : "false") << ";"
+        << "sdf_materials=" << (propConfig.useObstacleMaterials ? "true" : "false") << ";"
+        << "batch=" << (batchRunning ? "busy" : "ready");
     
     msgs::StringMsg msg;
     msg.set_data(oss.str());
@@ -976,9 +1266,47 @@ void HeatmapPlugin::PreUpdate(const UpdateInfo &_info, EntityComponentManager &_
     }
 }
 
+
 void HeatmapPlugin::UpdateObstacles(EntityComponentManager &_ecm)
 {
     std::vector<Obstacle> newObstacles;
+
+    bool useMaterials;
+    double materialFreqHz;
+    MaterialProperties defaultMaterial;
+    {
+        std::lock_guard<std::mutex> lock(modelMutex);
+        useMaterials = propConfig.useObstacleMaterials;
+        materialFreqHz = propConfig.frequencyHz;
+        defaultMaterial = propConfig.defaultMaterial;
+    }
+
+    // Visual appearance per (link, pose) - only needed when SDF materials are enabled
+    std::unordered_map<std::string, VisualLook> lookByPose;
+    std::unordered_map<Entity, VisualLook> firstLookByLink;
+    if (useMaterials)
+    {
+        _ecm.Each<components::Visual, components::ParentEntity, components::Pose>(
+            [&](const Entity &visEntity, const components::Visual *,
+                const components::ParentEntity *parentComp,
+                const components::Pose *visPoseComp) -> bool
+            {
+                auto matComp = _ecm.Component<components::Material>(visEntity);
+                if (!matComp) return true;
+                const auto &mat = matComp->Data();
+                VisualLook look;
+                look.r = mat.Diffuse().R();
+                look.g = mat.Diffuse().G();
+                look.b = mat.Diffuse().B();
+                look.a = mat.Diffuse().A();
+                look.specular = (mat.Specular().R() + mat.Specular().G() + mat.Specular().B()) / 3.0;
+                auto trComp = _ecm.Component<components::Transparency>(visEntity);
+                look.transparency = trComp ? trComp->Data() : 0.0;
+                lookByPose[PoseKey(parentComp->Data(), visPoseComp->Data().Pos())] = look;
+                firstLookByLink.emplace(parentComp->Data(), look);
+                return true;
+            });
+    }
 
     _ecm.Each<components::Model, components::Name, components::Pose>(
         [&](const Entity &modelEntity, const components::Model *,
@@ -1019,7 +1347,29 @@ void HeatmapPlugin::UpdateObstacles(EntityComponentManager &_ecm)
                             Obstacle obs;
                             obs.name = modelName;
                             obs.position = worldPose.Pos();
-                            obs.material = propConfig.defaultMaterial;
+                            obs.material = defaultMaterial;
+
+                            if (useMaterials)
+                            {
+                                // visual with the same pose as this collision, else the
+                                // link's first visual
+                                const VisualLook *look = nullptr;
+                                auto it = lookByPose.find(PoseKey(linkEntity, collPose.Pos()));
+                                if (it != lookByPose.end())
+                                    look = &it->second;
+                                else
+                                {
+                                    auto it2 = firstLookByLink.find(linkEntity);
+                                    if (it2 != firstLookByLink.end())
+                                        look = &it2->second;
+                                }
+                                if (look)
+                                {
+                                    const double opacity = look->a * (1.0 - look->transparency);
+                                    obs.material = MaterialFromAppearance(look->r, look->g, look->b,
+                                        opacity, look->specular, materialFreqHz, materialMapping);
+                                }
+                            }
 
                             bool valid = false;
                             if (geom.Type() == sdf::GeometryType::BOX && geom.BoxShape())
@@ -1052,7 +1402,9 @@ void HeatmapPlugin::UpdateObstacles(EntityComponentManager &_ecm)
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(obstacleMutex);
-        if (newObstacles.size() != obstacles.size())
+        if (materialsDirty.exchange(false))
+            changed = true;
+        else if (newObstacles.size() != obstacles.size())
             changed = true;
         else
         {
