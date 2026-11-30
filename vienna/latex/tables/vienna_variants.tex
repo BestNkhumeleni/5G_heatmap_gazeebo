@@ -1,0 +1,22 @@
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Effect of the opt-in plugin extensions (best-serving cell). Thesis: omnidirectional gNBs and the original single-bounce ray tracer; Strict refl.: reflections only from front faces with both legs unobstructed; Sector pattern: TR~38.901 pattern (HPBW 65$^\circ$, 30\,dB) at each cell's azimuth. A superscript gives the share of valid bins where it is below 100\,\%.}
+\label{tab:vienna_variants}
+\begin{tabular}{lrrrrrrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Thesis (omni)} & \multicolumn{3}{c}{Strict refl.} & \multicolumn{3}{c}{Sector pattern} & \multicolumn{3}{c}{Sector + strict} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-13}
+Model & $\hat{C}$ & SD & Corr. & $\hat{C}$ & SD & Corr. & $\hat{C}$ & SD & Corr. & $\hat{C}$ & SD & Corr. \\
+ & (dB) & (dB) &  & (dB) & (dB) &  & (dB) & (dB) &  & (dB) & (dB) &  \\
+\midrule
+Free Space & 37.2 & 32.2$^{67\%}$ & 0.46 & 37.2 & 32.2$^{67\%}$ & 0.46 & 39.8 & 32.0$^{64\%}$ & 0.46 & 39.8 & 32.0$^{64\%}$ & 0.46 \\
+3GPP UMi & 8.8 & 11.5 & 0.58 & 8.8 & 11.5 & 0.58 & 13.7 & 13.5 & 0.51 & 13.7 & 13.5 & 0.51 \\
+3GPP UMa & 8.7 & 11.7 & 0.58 & 8.7 & 11.7 & 0.58 & 13.6 & 13.7 & 0.52 & 13.6 & 13.7 & 0.52 \\
+3GPP RMa & $-$1.7 & 11.0 & 0.60 & $-$1.7 & 11.0 & 0.60 & 3.2 & 12.8 & 0.51 & 3.2 & 12.8 & 0.51 \\
+Ray Tracing & $-$25.6 & 13.7 & 0.19 & 31.9 & 34.4$^{67\%}$ & 0.47 & $-$20.7 & 15.2 & 0.16 & 34.6 & 34.2$^{65\%}$ & 0.47 \\
+Hybrid & $-$24.8 & 14.5 & 0.04 & 6.2 & 11.8 & 0.60 & $-$19.9 & 15.8 & 0.07 & 11.1 & 13.9 & 0.54 \\
+\bottomrule
+\end{tabular}
+\end{table}

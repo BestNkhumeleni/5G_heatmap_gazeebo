@@ -1,0 +1,123 @@
+{
+  "name": "vienna_S12_strict",
+  "description": "Vienna drive-test site S12 (gNB 5114, suburban) - strict",
+  "world_file": "vienna_S12_strict.sdf",
+  "frame": {
+    "lat0": 48.15276967695303,
+    "lon0": 16.271741704083748,
+    "h0": 0.0,
+    "rotation_deg": -24.365174481093263,
+    "convention": "x,y = ENU rotated CCW by rotation_deg about +z; z up, ground = 0"
+  },
+  "half_size_m": 620.0,
+  "area_local": {
+    "xmin": -620.0,
+    "xmax": 620.0,
+    "ymin": -620.0,
+    "ymax": 620.0
+  },
+  "rx_height_m": 1.5,
+  "sites": [
+    {
+      "site_id": "c318",
+      "lat": 48.15276967695303,
+      "lon": 16.271741704083748,
+      "height_m": 26.0,
+      "freq_hz": 3540000000.0,
+      "tx_power_dbm": 60.0,
+      "tx_gain_dbi": 0.0,
+      "azimuths_deg": [
+        2.9
+      ],
+      "pcis": [
+        "318"
+      ],
+      "cell_ids": [],
+      "note": "network gNB 5114 PCI 318 (azimuth: scanner centroid)",
+      "x": 0.0,
+      "y": 0.0,
+      "plugin_name": "gNB_0",
+      "plugin_names": [
+        "gNB_0"
+      ]
+    },
+    {
+      "site_id": "c320",
+      "lat": 48.15276967695303,
+      "lon": 16.271741704083748,
+      "height_m": 26.0,
+      "freq_hz": 3540000000.0,
+      "tx_power_dbm": 60.0,
+      "tx_gain_dbi": 0.0,
+      "azimuths_deg": [
+        325.0
+      ],
+      "pcis": [
+        "320"
+      ],
+      "cell_ids": [],
+      "note": "network gNB 5114 PCI 320 (azimuth: dataset)",
+      "x": 0.0,
+      "y": 0.0,
+      "plugin_name": "c320",
+      "plugin_names": [
+        "c320"
+      ]
+    }
+  ],
+  "counts": {
+    "building_boxes": 5743,
+    "vegetation_boxes": 0,
+    "buildings": 1788,
+    "skipped": 24,
+    "outside": 2151,
+    "veg_features": 0,
+    "mean_footprint_coverage": 0.8427182142453915,
+    "height_sources": {
+      "raster": 1574,
+      "default": 137,
+      "type_default": 73,
+      "levels": 4
+    }
+  },
+  "align": {
+    "mode": "auto",
+    "yaw_deg": -24.365174481093263,
+    "grid_strength": 0.25022224389181036
+  },
+  "terrain": {
+    "min": 72.83999633789062,
+    "max": 114.64600372314453,
+    "p5": 77.927001953125,
+    "p95": 105.15299987792969
+  },
+  "sources": {
+    "buildings": {
+      "file": "/home/runner/work/5G_heatmap_gazeebo/5G_heatmap_gazeebo/data/osm_cache/gnb5114_half620.json",
+      "osm_base_timestamp": "2026-11-30T22:59:06Z"
+    },
+    "height_raster": "data/city/bkm_complete_31287.tif",
+    "ground_raster": "data/city/glm_complete_31287.tif",
+    "cells_csv": null,
+    "data_links": {
+      "dataset": "Vienna 4G/5G Drive-Test Dataset, TU Wien, https://doi.org/10.5281/zenodo.21372657 (CC BY 4.0)",
+      "heights": "Stadtvermessung Wien - Baukoerpermodell (LOD1.4), Open Government Data Wien (CC BY 4.0)"
+    },
+    "attribution": "Building data (c) OpenStreetMap contributors, ODbL 1.0"
+  },
+  "plugin_defaults": {
+    "frequency_hz": 3540000000.0,
+    "tx_power_dbm": 60.0,
+    "tx_gain_dbi": 0.0,
+    "propagation_model": "3gpp_uma",
+    "wall_loss_db": 15.0,
+    "reflection_coeff": 0.7,
+    "grid": 128,
+    "sectors": false,
+    "rt_strict_reflections": true,
+    "use_sdf_materials": false
+  },
+  "measurements": {},
+  "warnings": [],
+  "generated_utc": "2026-11-30T23:14:41+00:00"
+}

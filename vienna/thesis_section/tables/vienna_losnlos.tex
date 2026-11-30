@@ -1,0 +1,22 @@
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Error statistics of the thesis configuration split by geometric line of sight between the gNB antenna and the bin in the Gazebo world (best-serving cell, leave-one-site-out offset). A superscript gives the share of valid bins where it is below 100\,\%.}
+\label{tab:vienna_losnlos}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+ & \multicolumn{4}{c}{LOS ($N=571$)} & \multicolumn{4}{c}{NLOS ($N=5287$)} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Model & ME & MAE & SD & Corr. & ME & MAE & SD & Corr. \\
+ & (dB) & (dB) & (dB) & & (dB) & (dB) & (dB) & \\
+\midrule
+Free Space & $-$43.1 & 43.1 & 12.0 & 0.44 & +7.4 & 24.7 & 28.5$^{63\%}$ & 0.37 \\
+3GPP UMi & $-$12.0 & 13.9 & 12.0 & 0.44 & +1.4 & 8.5 & 10.6 & 0.54 \\
+3GPP UMa & $-$13.8 & 15.1 & 12.0 & 0.44 & +1.6 & 8.5 & 10.6 & 0.54 \\
+3GPP RMa & $-$3.0 & 10.1 & 12.0 & 0.44 & +0.5 & 8.8 & 10.9 & 0.52 \\
+Ray Tracing & +14.0 & 15.7 & 12.3 & 0.38 & $-$1.2 & 10.2 & 13.0 & 0.17 \\
+Hybrid & +21.8 & 22.1 & 12.0 & 0.44 & $-$2.1 & 10.3 & 12.7 & 0.20 \\
+\bottomrule
+\end{tabular}
+\end{table}

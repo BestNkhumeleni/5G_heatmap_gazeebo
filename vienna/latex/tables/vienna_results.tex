@@ -1,0 +1,20 @@
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Plugin path loss versus measured path loss in the thesis configuration (omnidirectional gNBs, original ray tracer), best-serving cell per 10\,m bin, all sites pooled. Valid: share of bins with a prediction above the plugin's $-150$\,dBm floor; $\hat{C}$: effective antenna gain implied by the model; ME, MAE, RMSE, SD: mean, mean absolute, root-mean-square error and standard deviation of the error after a leave-one-site-out offset; Corr.: Pearson correlation; $\pm$6\,dB: share of bins within 6\,dB; Acc.: Eq.~(4.1).}
+\label{tab:vienna_results}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Model & Valid & $\hat{C}$ & ME & MAE & RMSE & SD & Corr. & $\pm$6\,dB & Acc. \\
+ & (\%) & (dB) & (dB) & (dB) & (dB) & (dB) & & (\%) & (\%) \\
+\midrule
+Free Space & 67 & 37.2 & 0.0 & 27.4 & 32.2 & 32.2 & 0.46 & 11 & 81.0 \\
+3GPP UMi & 100 & 8.8 & +0.1 & 9.0 & 11.5 & 11.5 & 0.58 & 41 & 92.3 \\
+3GPP UMa & 100 & 8.7 & +0.1 & 9.2 & 11.7 & 11.7 & 0.58 & 41 & 92.2 \\
+3GPP RMa & 100 & $-$1.7 & +0.1 & 8.9 & 11.0 & 11.0 & 0.60 & 39 & 91.7 \\
+Ray Tracing & 100 & $-$25.6 & +0.2 & 10.8 & 13.7 & 13.7 & 0.19 & 35 & 86.8 \\
+Hybrid & 100 & $-$24.8 & +0.3 & 11.4 & 14.5 & 14.5 & 0.04 & 33 & 86.0 \\
+\bottomrule
+\end{tabular}
+\end{table}

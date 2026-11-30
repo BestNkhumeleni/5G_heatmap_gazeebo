@@ -1,0 +1,23 @@
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\caption{Antenna model: error SD (dB) and correlation for the best-serving cell and for every detected cell, with omnidirectional gNBs and with the TR~38.901 sector pattern (original ray tracer in both).}
+\label{tab:vienna_cells}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+ & \multicolumn{4}{c}{Best server per bin} & \multicolumn{4}{c}{Every detected cell per bin} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+ & \multicolumn{2}{c}{Omni} & \multicolumn{2}{c}{Sector} & \multicolumn{2}{c}{Omni} & \multicolumn{2}{c}{Sector} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Model & SD & Corr. & SD & Corr. & SD & Corr. & SD & Corr. \\
+\midrule
+Free Space & 32.2$^{67\%}$ & 0.46 & 32.0$^{64\%}$ & 0.46 & 33.1$^{70\%}$ & 0.41 & 30.7$^{63\%}$ & 0.45 \\
+3GPP UMi & 11.5 & 0.58 & 13.5 & 0.51 & 12.3 & 0.51 & 14.8 & 0.50 \\
+3GPP UMa & 11.7 & 0.58 & 13.7 & 0.52 & 12.6 & 0.51 & 15.0 & 0.51 \\
+3GPP RMa & 11.0 & 0.60 & 12.8 & 0.51 & 11.7 & 0.52 & 14.0 & 0.50 \\
+Ray Tracing & 13.7 & 0.19 & 15.2 & 0.16 & 13.6 & 0.16 & 16.0 & 0.25 \\
+Hybrid & 14.5 & 0.04 & 15.8 & 0.07 & 14.3 & 0.02 & 16.7 & 0.18 \\
+\bottomrule
+\end{tabular}
+\end{table}

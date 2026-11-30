@@ -1,0 +1,251 @@
+% =====================================================================================
+% Outdoor validation against the Vienna 4G/5G Drive-Test Dataset
+% Generated from the results of validation/vienna (branch vienna-validation); every number
+% below comes from results/metrics.csv of that run.
+% Placement: after Section 4.3.2. To make it part of Section 4.3.2 instead, change
+% \subsection to \subsubsection and \subsubsection* to \paragraph.
+% Packages: booktabs, graphicx (and amsmath). Bibliography: vienna_refs.bib.
+% "Section 3.4.3", "Section 3.5", "Eq. (4.1)" and "Algorithm 1" refer to the thesis as numbered
+% today; replace them with \ref{} to your own labels if you have them.
+% =====================================================================================
+\subsection{Outdoor Validation Against the Vienna 4G/5G Drive-Test Dataset}
+\label{sec:vienna_validation}
+The digital-twin experiment of Section~4.3.2 validates the plugin indoors and at short range.
+To test it in the outdoor macro-cell setting for which the 3GPP UMa and UMi models were derived, the
+plugin was also compared with an independent, openly available drive-test campaign: the Vienna
+4G/5G Drive-Test Dataset~\cite{wiedner2026vienna,vienna2026zenodo}. The comparison covers
+12 real n78 base stations, 5,858 measurement locations and all propagation models of
+Section~3.5, and it was run with the plugin itself inside Gazebo.
+
+\subsubsection*{Measurement data}
+The dataset contains georeferenced LTE and 5G~NR measurements recorded in Vienna, Austria, between
+June 2024 and March 2025 over about 100\,km$^2$ of urban and suburban
+area~\cite{wiedner2026vienna}. Its scanner part was recorded with a PCTEL IBflex scanning receiver
+and two omnidirectional antennas on the roof of the measurement car; for 5G~NR it reports the
+SS-RSRP of every detected physical cell identity (PCI) and SSB beam in each measurement snapshot. For
+a subset of one operator's base stations the dataset adds estimated positions, antenna heights and
+sector azimuths, and it includes a 1\,m building (LOD1.4) and terrain model of the
+city~\cite{wien2025bkm}. This validation uses that operator's n78 carrier (NR-ARFCN 636000,
+3.54\,GHz), the band the plugin was developed for.
+
+\subsubsection*{Sites and digital twins}
+Of the 22 base stations with estimated parameters, 18 could be linked to scanner
+detections through the dataset's identifiers. Each was mapped onto the network gNB identity decoded by
+the scanner, which yields every n78 sector of the site, including sectors without an estimated
+azimuth. For those, the azimuth was taken as the direction of the RSRP-weighted centroid of the
+sector's samples, the method the dataset itself uses for its azimuths; on the 19 sectors that do
+have a dataset azimuth, the two estimates differ by 14$^\circ$ in the median.
+Two of the linked entries turned out to be two different position
+estimates of the same gNB and were left out. Of the rest, sites with at least 150 measurement bins between 50 and 600\,m
+and a terrain relief below 40\,m were kept (3 sites had too few bins and
+1 too much relief), which gives the 12 sites of
+Table~\ref{tab:vienna_sites} (5 dense-urban, 6 urban and
+1 suburban) with 33 sectors in total.
+
+For every site a 1.24$\times$1.24\,km Gazebo world centred on the gNB was generated automatically.
+Building footprints were taken from OpenStreetMap~\cite{osm2026} and decomposed into at most four
+axis-aligned boxes each, the obstacle abstraction of Section~3.4.3; building heights are the median
+of the city model inside each footprint; the ground is flat. The worlds contain between
+2,752 and 6,192 boxes. Each n78 sector was configured as a separate gNB at
+the estimated position and height of its site, and the receiver height was set to 1.5\,m, the
+height of the scanner antennas. Shadow fading was disabled so that the plugin returns deterministic
+predictions. Four plugin configurations were run on every world: the thesis configuration
+(omnidirectional gNBs and the single-bounce ray tracer of Section~3.5) and three opt-in extensions,
+namely strict reflections (a reflection is accepted only on the front face of a box and only if both
+of its legs are unobstructed), the 3GPP TR~38.901 sector antenna pattern~\cite{3gpp38901} (65$^\circ$
+half-power beamwidth, 30\,dB maximum attenuation) pointed at each sector's azimuth, and both
+together. The plugin answered all 5,858 locations for all six models through its batch query
+interface. As a check of the pipeline, 31,680 randomly chosen predictions were recomputed with
+an independent Python implementation of the same models; the largest difference was
+0.000\,dB.
+
+\subsubsection*{Processing and error metric}
+For every snapshot and PCI the strongest SSB beam was kept, which is the cell-level SS-RSRP. Samples
+between 50 and 600\,m from the gNB were averaged in linear power over 10$\times$10\,m bins
+(1.9 snapshots per bin on average); bins whose centre falls inside a building box were
+removed as GNSS errors. In each bin the strongest sector of the site is the best server, which is the
+quantity the plugin's best-server heatmap shows. This gives 5,858 bins. The measured coupling
+loss is
+\begin{equation}
+  L = P_\mathrm{ref} - \mathrm{RSRP},
+  \label{eq:vienna_coupling}
+\end{equation}
+where $P_\mathrm{ref} = 18$\,dBm is the SS/PBCH block power per resource element of
+the operator's n78 cells, obtained as the median of RSRP plus path loss in the dataset's handset logs
+(the per-cell medians lie between 17.7 and 18.8\,dBm). $L$ still contains the
+gains of the gNB beam and of the scanner antenna, which are not part of the dataset. The plugin's
+output was converted to path loss as in Algorithm~1, $\mathrm{PL}_\mathrm{sim} = P_\mathrm{tx} -
+P_\mathrm{RX}$, with $P_\mathrm{tx} = 60$\,dBm and 0\,dBi gains so that no prediction is clipped
+by the plugin's $-150$\,dBm output floor. The error is
+\begin{equation}
+  e = \mathrm{PL}_\mathrm{sim} - \left(L + C\right),
+  \label{eq:vienna_error}
+\end{equation}
+where $C$ is one constant per model and configuration that stands for the unknown antenna gains. $C$
+was estimated leave-one-site-out: the errors of a site use the mean of $\mathrm{PL}_\mathrm{sim}
+- L$ over all other sites, so no site is scored with an offset fitted on its own data. The mean over
+all sites, $\hat{C}$, is the antenna gain that a model implies. It is reported separately because it
+measures the absolute level of a model: it must be positive and of the order of a beam gain plus a
+few dB for the scanner antenna. Bins in which the plugin returned its output floor, i.e.\ predicted no
+usable signal, are counted as not valid. The remaining metrics are those of Section~4.3.1: mean error
+(ME), mean absolute error (MAE), RMSE, standard deviation of the error (SD), Pearson correlation,
+the share of bins within $\pm$6\,dB and the accuracy of Eq.~(4.1). Since the offset is removed, SD is
+the main figure of merit.
+
+\subsubsection*{Results: thesis configuration}
+\input{tables/vienna_sites}
+\input{tables/vienna_results}
+Table~\ref{tab:vienna_results} and Figure~\ref{fig:vienna_scatter} summarise the thesis
+configuration. The three 3GPP models agree with the measurements to an error SD of
+11.5\,dB (UMi), 11.7\,dB (UMa) and 11.0\,dB (RMa), with correlations of
+0.58, 0.58 and 0.60; 41\,\% of the bins are within $\pm$6\,dB for UMa
+(Figure~\ref{fig:vienna_cdf}).
+UMa and UMi imply an antenna gain of $\hat{C}=8.7$\,dB and 8.8\,dB, a positive
+value of the expected order for a broad SSB beam plus the scanner antenna, so their absolute level is
+plausible as well. RMa reaches a similar SD but implies a gain of $-$1.7\,dB,
+i.e.\ it predicts too little path loss for a city, as expected from a rural model. In non-line-of-sight
+bins, which are 90\,\% of the data, the UMa error SD is 10.6\,dB
+(Table~\ref{tab:vienna_losnlos}). This is the spread expected of a site-generic model in a real city:
+TR~38.901 itself assigns a shadow-fading standard deviation of 6\,dB to UMa NLOS~\cite{3gpp38901},
+and the estimated
+site parameters, the 10\,m local means and the simplified geometry add to it (see the limitations
+below).
+
+The ray tracer and the hybrid model behave differently. Both imply an antenna gain of about
+$-$26\,dB, which is physically impossible: they predict 34\,dB more received
+power than the 3GPP models, and their correlation with the measurements is only 0.19 and
+0.04. In 97\,\% of the NLOS bins the thesis ray tracer even
+predicts less loss than free space over the same distance. The cause is visible in
+Section~3.5: every box face whose specular point lies on the face contributes a reflected path with
+only the reflection loss, without testing whether the two legs of the path are blocked, and all
+paths are added incoherently. In a small scene with few obstacles this has a limited effect; with the
+2,752--6,192 boxes of a city-scale world it adds up to tens of dB, and the
+prediction becomes almost independent of distance
+(Figure~\ref{fig:vienna_distance}: the mean error of the ray tracer drifts from
++8.9\,dB at 50--100\,m to $-$3.3\,dB at 500--600\,m). After the offset is removed the SD of both models
+(13.7 and 14.5\,dB) is still larger than that of the 3GPP models.
+The free-space model with 15\,dB per crossed box predicts no usable signal in
+33\,\% of the bins and an error SD of 32.2\,dB in the rest. In a city the
+signal does not reach the street by penetrating dozens of buildings but by diffraction over roofs
+and around corners, which this model does not contain.
+
+\input{tables/vienna_losnlos}
+Line of sight in the Gazebo world is the weakest point of all models. In the 10\,\%
+of bins with geometric line of sight, UMa predicts 14\,dB too little path loss on
+average (ME $-$13.8\,dB), against +1.6\,dB in NLOS. Geometric line of sight in a world of
+building boxes is not optical line of sight in the street: trees, parked vehicles, street furniture
+and building details are missing, and the estimated gNB position is uncertain by tens of metres. In
+addition, the bins closest to the gNB, which are also most often in line of sight, lie below the
+main lobe of the down-tilted antenna, whose vertical pattern the plugin does not model: between 50
+and 100\,m the UMa error is $-$9.9\,dB on average, while beyond 200\,m it stays within
+$\pm$1.2\,dB (Figure~\ref{fig:vienna_distance}).
+
+\input{tables/vienna_persite}
+Per site (Table~\ref{tab:vienna_persite}), the UMa error SD ranges from 9.0\,dB
+(S4) to 13.7\,dB (S9); it is 10.7\,dB at the dense-urban and
+12.3\,dB at the urban sites. The offset that a site would need on its own varies more,
+from 1.8\,dB (S8) to 16.8\,dB (S11); differences in antenna
+gain, tilt and transmit configuration between sites, and errors in the estimated positions and
+heights, appear here, and the leave-one-site-out offset charges them to the model.
+Figure~\ref{fig:vienna_maps} shows where the errors occur.
+
+\subsubsection*{Results: opt-in extensions}
+\input{tables/vienna_variants}
+Table~\ref{tab:vienna_variants} repeats the comparison with the plugin's opt-in extensions. Strict
+reflections remove the excess power of the ray tracer, but a ray tracer without diffraction then
+finds no path at all in 33\,\% of the bins, and in the rest it
+predicts too much loss (implied gain 31.9\,dB), because deep NLOS paths pay
+15\,dB for every box they cross. The hybrid model benefits most. It takes the stronger of UMi and
+the ray tracer in NLOS, so it now keeps UMi wherever the ray tracer finds no plausible path and
+uses the reflections only where they are geometrically valid. Its implied gain becomes
+6.2\,dB (from $-$24.8\,dB), its correlation 0.60 (from
+0.04) and its error SD 11.8\,dB (from 14.5\,dB), on par with the 3GPP
+models.
+
+The TR~38.901 sector pattern does not improve the agreement: with it, the UMa error SD grows from
+11.7 to 13.7\,dB for the best server and from 12.6 to
+15.0\,dB when every detected sector is compared with its own prediction
+(Table~\ref{tab:vienna_cells}). Figure~\ref{fig:vienna_directivity} shows why. The measured
+signal of a sector, relative to the omnidirectional prediction, falls by only 4\,dB
+within 30$^\circ$ of the azimuth, stays about 5\,dB below the boresight value out
+to 75$^\circ$ and is only 13\,dB down behind the antenna, whereas the TR~38.901 element pattern drops by 23\,dB at
+90$^\circ$ and by its full 30\,dB beyond about 103$^\circ$. In an urban street most energy arrives scattered from many
+directions, and the SSB beams sweep the whole sector, so the effective pattern at street level is
+far broader than the antenna pattern. (The scanner reports a sector only when it detects it, so the
+weakest back-lobe signals are missing and the measured front-to-back ratio is, if anything, too
+small; this cannot explain the flat region between 30$^\circ$ and 75$^\circ$.) A pattern of this
+kind would have to be fitted to measurements before it improves the prediction.
+\input{tables/vienna_cells}
+
+\subsubsection*{Limitations}
+The comparison inherits the uncertainties of an opportunistic data set. The gNB positions, heights
+and azimuths are estimates, not operator data; for 5G~NR the dataset reports a timing-advance
+residual of about 70\,m in the median~\cite{wiedner2026vienna}. Antenna gains, tilts and vertical
+patterns are unknown, which is why the absolute level is handled through $C$. With
+1.9 snapshots per 10\,m bin, the local means still contain some fast fading. The plugin
+assumes flat ground, while the terrain relief around the sites reaches 30\,m. The
+worlds approximate each building by at most four boxes, leave out vegetation and street furniture,
+and use a map that is more recent than the measurements. The scanner only records cells above its
+detection threshold, so very weak signals are under-represented. Finally, all sites belong to one
+operator and one carrier, and none of them is rural, so the RMa model could not be validated in
+its intended scenario.
+
+\subsubsection*{Summary}
+On 5,858 measurement bins around 12 n78 base stations in Vienna, the plugin's 3GPP
+UMa and UMi models, evaluated in automatically generated Gazebo worlds with geometric line-of-sight
+detection, reproduce the measured coverage with an error SD of 11.7\,dB and 11.5\,dB
+(10.6\,dB for UMa in NLOS) and with a plausible absolute level. These are the models to use
+for outdoor macro-cell scenarios. The hybrid model, which performed best in the indoor digital twin,
+and the ray tracer overestimate the received power by tens of dB in city-scale worlds because
+reflections are not tested for blockage. With the strict-reflection option the hybrid model reaches
+the accuracy of the 3GPP models, but pure ray tracing would still need a diffraction mechanism to
+be usable outdoors. The free-space model with
+wall losses is not suitable outdoors. The validation also identified two concrete improvements for
+the plugin: a vertical antenna pattern for the bins near the gNB, and an effective sector pattern
+fitted to street-level measurements.
+
+% ------------------------------------------------------------------------------------- figures
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/vienna_site_maps.pdf}
+  \caption{The 12 Vienna sites in their Gazebo worlds (1.24$\times$1.24\,km, buildings
+  shaded by height). Each dot is a 10\,m measurement bin, coloured by the error of the 3GPP UMa
+  model in the thesis configuration; arrows mark the sector azimuths at the gNB ($\blacktriangle$).}
+  \label{fig:vienna_maps}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/vienna_scatter.pdf}
+  \caption{Predicted versus measured coupling loss for the best-serving sector of each bin, thesis
+  configuration (5,858 bins, offset $\hat{C}$ removed leave-one-site-out). Solid line: perfect
+  agreement; dotted: $\pm$6\,dB.}
+  \label{fig:vienna_scatter}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/vienna_error_distance.pdf}
+  \caption{Error versus distance from the gNB (mean $\pm$ one standard deviation per distance
+  class), thesis configuration.}
+  \label{fig:vienna_distance}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/vienna_error_cdf.pdf}
+  \caption{Cumulative distribution of the absolute error over all bins, thesis configuration
+  (left) and with sector pattern and strict reflections (right). Bins without a valid prediction
+  keep a curve below 1; the dotted line marks 6\,dB.}
+  \label{fig:vienna_cdf}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/vienna_directivity.pdf}
+  \caption{Effective sector pattern at street level: measured signal of each sector relative to the
+  omnidirectional 3GPP UMa prediction, as a function of the angle between the bin and the sector
+  azimuth, normalised to the boresight bin (all sectors and sites), compared with the TR~38.901
+  pattern used by the plugin.}
+  \label{fig:vienna_directivity}
+\end{figure}
