@@ -189,16 +189,22 @@ def directivity_table(cells):
 # --------------------------------------------------------------------------------------
 # LaTeX
 # --------------------------------------------------------------------------------------
+def _minus(t):
+    return "$-$" + t[1:] if t.startswith("-") else t
+
+
 def f1(v):
-    return "--" if v is None or not np.isfinite(v) else f"{v:.1f}"
+    return "--" if v is None or not np.isfinite(v) else _minus(f"{v:.1f}")
 
 
 def f2(v):
-    return "--" if v is None or not np.isfinite(v) else f"{v:.2f}"
+    return "--" if v is None or not np.isfinite(v) else _minus(f"{v:.2f}")
 
 
 def fs(v):
-    return "--" if v is None or not np.isfinite(v) else f"{v:+.1f}"
+    if v is None or not np.isfinite(v):
+        return "--"
+    return "0.0" if abs(v) < 0.05 else _minus(f"{v:+.1f}")
 
 
 def pick(mt, agg, v, model, group="all"):
@@ -308,7 +314,7 @@ def tex_persite(mt, sel, caption, label, v="base", agg="best"):
                 continue
             n = n or int(r.n_all)
             mark = "" if r.valid >= 99.5 else "$^\\ast$"
-            cells.append("--" if not np.isfinite(r.sd) else f"{r.sd:.1f} ({r.me:+.1f}){mark}")
+            cells.append("--" if not np.isfinite(r.sd) else f"{f1(r.sd)} ({fs(r.me)}){mark}")
         if n is None:
             continue
         body.append(f"{s['label']} & {n} & " + " & ".join(cells) + " \\\\")
@@ -318,7 +324,7 @@ def tex_persite(mt, sel, caption, label, v="base", agg="best"):
         r = pick(mt, agg, v, model)
         n = n or (None if r is None else int(r.n_all))
         mark = "" if r is None or r.valid >= 99.5 else "$^\\ast$"
-        cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f} ({r.me:+.1f}){mark}")
+        cells.append("--" if r is None or not np.isfinite(r.sd) else f"{f1(r.sd)} ({fs(r.me)}){mark}")
     body.append(f"All & {n} & " + " & ".join(cells) + " \\\\")
     return table(caption, label, "lr" + "r" * len(ms), head, body, size="\\footnotesize", sep="3.5pt")
 
@@ -356,21 +362,26 @@ def setup_mpl():
 
 COLORS = {"free_space": "#7f7f7f", "3gpp_umi": "#1f77b4", "3gpp_uma": "#2ca02c", "3gpp_rma": "#9467bd",
           "ray_tracing": "#d62728", "hybrid": "#ff7f0e"}
+STYLES = {"free_space": ":", "3gpp_umi": "-", "3gpp_uma": "--", "3gpp_rma": "-.", "ray_tracing": "-",
+          "hybrid": "--"}
 
 
 def fig_scatter(plt, df, v, path):
+    """Predicted versus measured coupling loss: x = L_meas (identical in every panel),
+    y = PL_sim - C (the model's prediction after the leave-one-site-out gain offset)."""
     ms = [m for m in MODEL_ORDER if m in set(df["model"])]
-    sub = df[(df["variant"] == v)]
+    sub = df[(df["variant"] == v)].copy()
+    sub["y"] = sub["pl_sim"] - sub["C"]
     ok = sub[~sub["floored"].astype(bool)]
-    lo = np.nanpercentile(np.r_[ok["pl_ref"], ok["pl_sim"]], 0.5) - 3
-    hi = np.nanpercentile(np.r_[ok["pl_ref"], ok["pl_sim"]], 99.5) + 3
-    fig, axes = plt.subplots(2, 3, figsize=(6.3, 4.6), sharex=True, sharey=True)
+    lo = np.nanpercentile(ok["L_db"], 0.2) - 8
+    hi = np.nanpercentile(ok["L_db"], 99.8) + 8
+    fig, axes = plt.subplots(2, 3, figsize=(6.3, 4.5), sharex=True, sharey=True)
     for ax, model in zip(axes.ravel(), ms):
         g = sub[sub["model"] == model]
         gv = g[~g["floored"].astype(bool)]
         for los, col, lab in ((0, "#d62728", "NLOS"), (1, "#1f77b4", "LOS")):
             gg = gv[gv["los"] == los]
-            ax.scatter(gg["pl_ref"], gg["pl_sim"], s=2, alpha=0.3, color=col, label=lab, rasterized=True, lw=0)
+            ax.scatter(gg["L_db"], gg["y"], s=2, alpha=0.3, color=col, label=lab, rasterized=True, lw=0)
         ax.plot([lo, hi], [lo, hi], "k-", lw=0.8)
         ax.plot([lo, hi], [lo + 6, hi + 6], "k:", lw=0.6)
         ax.plot([lo, hi], [lo - 6, hi - 6], "k:", lw=0.6)
@@ -382,10 +393,8 @@ def fig_scatter(plt, df, v, path):
         ax.set_xlim(lo, hi)
         ax.set_ylim(lo, hi)
         ax.set_aspect("equal")
-    for ax in axes[1]:
-        ax.set_xlabel("measured path loss $L+\\hat{C}$ (dB)")
-    for ax in axes[:, 0]:
-        ax.set_ylabel("plugin path loss (dB)")
+    fig.supxlabel("measured coupling loss $L$ (dB)", fontsize=9)
+    fig.supylabel("predicted coupling loss PL$_\\mathrm{sim}-C$ (dB)", fontsize=9)
     axes[0, 0].legend(loc="upper left", markerscale=4, frameon=True)
     for ax in axes.ravel()[len(ms):]:
         ax.axis("off")
@@ -405,7 +414,8 @@ def fig_cdf(plt, df, path, variants=("base", "ext")):
             if not len(e):
                 continue
             # CDF over ALL bins: bins without a valid prediction keep the curve below 1
-            ax.plot(e, np.arange(1, len(e) + 1) / len(g), "-", color=COLORS[model], lw=1.2, label=LABEL[model])
+            ax.plot(e, np.arange(1, len(e) + 1) / len(g), STYLES[model], color=COLORS[model], lw=1.3,
+                    label=LABEL[model])
         ax.axvline(6, color="k", lw=0.7, ls=":")
         ax.set_xlim(0, 30)
         ax.set_ylim(0, 1)

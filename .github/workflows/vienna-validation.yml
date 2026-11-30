@@ -164,6 +164,10 @@ jobs:
         run: python3 -m pip install --quiet pandas pyarrow matplotlib
       - name: Metrics, tables and figures
         run: python3 validation/vienna/analyze.py --out out/vienna
+      - name: Thesis section (LaTeX)
+        run: |
+          python3 validation/vienna/thesis/make_tex.py out/vienna out/vienna/thesis_section
+          cp validation/vienna/thesis/vienna_refs.bib out/vienna/thesis_section/
       - name: Publish results to the branch vienna-validation-results
         if: always()
         shell: bash
@@ -171,7 +175,7 @@ jobs:
           set -euo pipefail
           R=$(mktemp -d)
           mkdir -p "$R/vienna"
-          for f in results latex; do [ -d "out/vienna/$f" ] && cp -r "out/vienna/$f" "$R/vienna/"; done
+          for f in results latex thesis_section; do if [ -d "out/vienna/$f" ]; then cp -r "out/vienna/$f" "$R/vienna/"; fi; done
           cp out/vienna/sites_selected.json out/vienna/site_ranking.csv out/vienna/points_summary.csv "$R/vienna/" || true
           for d in out/vienna/sites/*/; do
             s=$(basename "$d"); mkdir -p "$R/vienna/sites/$s"

@@ -122,3 +122,35 @@ pay 15 dB for every box crossed, so expect it to be pessimistic in dense areas.
 OSM data: ODbL 1.0, "© OpenStreetMap contributors". Vienna dataset and city model: CC BY 4.0. Cite
 Wiedner et al., arXiv:2603.02638, and Stadtvermessung Wien. ARA: CC BY 4.0 (DataPort DOI).
 AERPAW: Dryad records. `site_meta.json` records the OSM snapshot time of each world.
+
+---
+
+## 7. Full Vienna validation (`validation/vienna/`, GitHub Actions)
+
+The thesis results come from `validation/vienna/` and the workflow
+`.github/workflows/vienna-validation.yml`. A push to the `vienna-validation` branch runs it, or start
+it with *Run workflow*. Three stages:
+
+| job | what it does |
+|---|---|
+| `prepare` | Downloads Zenodo record 21372657 (cached) and unpacks the BKM/GLM rasters. `vienna_pipeline.py select` maps each estimated n78 gNB onto the network gNB id the scanner decoded, takes all its sectors and keeps sites with ≥ 150 bins at 50–600 m and < 40 m terrain relief. `worlds` builds four worlds per site: OSM footprints, BKM heights, OSM downloads cached. `points` builds 10 m bins of the best-SSB-beam SS-RSRP |
+| `plugin` (one job per site) | Builds the plugin on Fortress and runs every world headless (`run_plugin.sh`): thesis configuration, strict reflections, sector pattern, both. One batch query covers all bins and models. `xcheck` recomputes 40 random bins with the Python port |
+| `report` | `analyze.py`: leave-one-site-out offset, pooled / LOS-NLOS / per-site / per-cell metrics, LaTeX tables, PDF figures. `thesis/make_tex.py` writes the thesis section from them. Pushes everything to the branch `vienna-validation-results` |
+
+Locally (with the unpacked dataset in `data/vienna`, rasters in `data/city`, a built plugin):
+
+```bash
+python3 validation/vienna/vienna_pipeline.py select --data data/vienna --city data/city --out out/vienna
+python3 validation/vienna/vienna_pipeline.py worlds --out out/vienna --osm-cache data/osm_cache
+python3 validation/vienna/vienna_pipeline.py points --data data/vienna --out out/vienna
+for v in base strict sector ext; do
+  validation/vienna/run_plugin.sh out/vienna/sites/S1/$v out/vienna/sites/S1/points.csv out/vienna/sites/S1/pred_$v.csv
+done                                                   # repeat for every site
+python3 validation/vienna/analyze.py --out out/vienna
+```
+
+The scanner table has no path loss, so the measured coupling loss uses the SS/PBCH block power of
+the operator's n78 cells. That is 18 dBm, the median of `rsrp + pathloss` in the handset table. The
+unknown antenna gains are one constant per model. It is fitted leave-one-site-out, and the mean is
+reported as the implied gain `C-hat`. The plugin runs with 60 dBm and 0 dBi, so no prediction hits
+the −150 dBm floor by accident. Bins where a model still returns the floor are counted as not valid.
