@@ -27,7 +27,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full > /dev/null
           mkdir -p data/vienna
           for z in data/zenodo/*.zip; do
             echo "== $z"; unzip -l "$z" | tail -n 80
@@ -40,7 +39,7 @@ jobs:
 
       - name: Explore
         shell: bash
-        run: python3 validation/vienna/explore.py data/vienna --city-dir data/city 2>&1 | tee explore.log
+        run: python3 validation/vienna/explore2.py --data data/vienna --city data/city 2>&1 | tee explore.log
 
       - uses: actions/upload-artifact@v4
         if: always()
