@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  models:
+    name: Propagation models (C++ vs Python) + validation self-test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ignition-math6 (packages.osrfoundation.org), numpy, matplotlib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl lsb-release gnupg
+          sudo curl -sSL https://packages.osrfoundation.org/gazebo.gpg --output /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libignition-math6-dev python3-numpy python3-matplotlib
+      - name: Build standalone models + cross-check tool
+        run: |
+          cmake -S tests -B build_tests -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_tests -j2
+      - name: C++ models == Python port (all models and options)
+        run: python3 tests/crosscheck.py --bin build_tests/propagation_crosscheck
+      - name: Validation self-test (synthetic city, known truth)
+        run: bash validation/selftest/run_selftest.sh
+
+  plugin:
+    name: Build plugin on Ignition Fortress + headless end-to-end check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ignition Fortress (packages.osrfoundation.org)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl lsb-release gnupg
+          sudo curl -sSL https://packages.osrfoundation.org/gazebo.gpg --output /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y ignition-fortress cmake g++ python3-numpy python3-matplotlib
+      - name: Build plugin
+        run: |
+          cmake -S . -B build_ci -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_ci -j2
+      - name: Headless run - plugin batch query must equal the offline port
+        shell: bash   # -eo pipefail: a failing run_validation.sh must fail the step despite | tee
+        env:
+          IGN_IP: 127.0.0.1
+          PLUGIN_DIR: ${{ github.workspace }}/build_ci
+        run: |
+          bash validation/selftest/run_selftest.sh
+          timeout 1200 validation/run_validation.sh validation/selftest/out/synth_city \
+            --models 3gpp_uma,3gpp_umi,free_space,ray_tracing,hybrid,3gpp_rma | tee e2e.log
+          if grep -q "MISMATCH" e2e.log; then echo "plugin and offline port disagree"; exit 1; fi
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            e2e.log
+            validation/selftest/out/synth_city/gazebo.log
+            validation/selftest/out/synth_city/report/
+          if-no-files-found: ignore

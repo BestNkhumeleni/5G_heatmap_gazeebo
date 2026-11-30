@@ -1,0 +1,44 @@
+{
+  "name": "cape_town_rondebosch",
+  "description": "SOUTH AFRICA template - Rondebosch, Cape Town (flat part east of the railway line; UCT upper campus is on the Devil's Peak slope and is a poor fit for a flat-ground model). For your own walk/drive test around one known n78 site.",
+  "center": {
+    "lat": -33.9645,
+    "lon": 18.48
+  },
+  "gnbs": [
+    {
+      "site_id": "TODO_operator_site",
+      "lat": "TODO",
+      "lon": "TODO",
+      "height_m": "TODO",
+      "azimuths_deg": []
+    }
+  ],
+  "todo_hint": "Locate a 5G mast (CellMapper / OpenCellID give approximate positions - confirm on Street View or on site, estimate antenna height), then --gnb=LAT,LON,HEIGHT,name. Log SS-RSRP with OMNT (Fraunhofer FOKUS, open source) or G-NetTrack at 1.5 m.",
+  "half_size_m": 400.0,
+  "align": "auto",
+  "max_boxes_per_building": 4,
+  "default_height_m": 7.0,
+  "type_heights": {
+    "retail": 9.0,
+    "commercial": 10.0,
+    "apartments": 15.0,
+    "university": 14.0
+  },
+  "vegetation": false,
+  "frequency_hz": 3500000000.0,
+  "tx_power_dbm": 18.0,
+  "tx_gain_dbi": 21.0,
+  "rx_height_m": 1.5,
+  "propagation_model": "3gpp_uma",
+  "grid": 128,
+  "data_links": {
+    "buildings": "OpenStreetMap; alternative with heights for Africa: Google Open Buildings 2.5D Temporal (export GeoJSON, pass --osm-file)",
+    "operator_maps": "Vodacom / MTN / Telkom / Rain publish 5G coverage maps (predictions, not measurements)"
+  },
+  "measurements": {
+    "preset": null,
+    "bin_m": 10,
+    "assign": "nearest"
+  }
+}

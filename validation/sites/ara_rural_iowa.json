@@ -1,0 +1,41 @@
+{
+  "name": "ara_rural_iowa",
+  "description": "RURAL - ARA Wireless Living Lab (Iowa State University), central Iowa: flat farmland, Ericsson AIR 6419 massive-MIMO gNBs in n77 (3.45-3.55 GHz), 4 sites x 3 sectors (Research Park, Curtiss Farm, Wilson Hall, Agronomy Farm).",
+  "center": {
+    "lat": "TODO",
+    "lon": "TODO"
+  },
+  "gnbs": [
+    {
+      "site_id": "TODO_site",
+      "lat": "TODO",
+      "lon": "TODO",
+      "height_m": "TODO",
+      "azimuths_deg": []
+    }
+  ],
+  "todo_hint": "The four base-station coordinates are in the dataset archive (README / HTML map) on IEEE DataPort, DOI 10.21227/7np5-4e05. Antenna heights: ask e2@arawireless.org if not listed. Then e.g. --center=LAT,LON --gnb=LAT,LON,HEIGHT,research_park",
+  "half_size_m": 1500.0,
+  "align": "auto",
+  "max_boxes_per_building": 3,
+  "default_height_m": 7.0,
+  "vegetation": true,
+  "vegetation_height_m": 12.0,
+  "frequency_hz": 3500000000.0,
+  "tx_power_dbm": 18.0,
+  "tx_gain_dbi": 21.0,
+  "rx_height_m": 1.5,
+  "propagation_model": "3gpp_uma",
+  "grid": 128,
+  "data_links": {
+    "dataset": "ARA COTS 5G NR Spatio-Temporal RSRP Measurement Dataset, IEEE DataPort, DOI 10.21227/7np5-4e05 (CC BY 4.0, IEEE DataPort login)",
+    "ue_dataset": "ARA Rural COTS 5G NR UE Measurement Dataset (IEEE DataPort, 2026): serving-cell IDs, NR-ARFCN, RSRP/RSRQ/SINR",
+    "platform": "https://arawireless.org/cots-5g/"
+  },
+  "measurements": {
+    "preset": "ara_rsrp",
+    "bin_m": 20,
+    "assign": "nearest",
+    "notes": "Observations carry ground elevation - use it to check terrain (the plugin assumes flat ground). Compare with offline_models.py 3gpp_rma_ref too: the plugin has no rural (RMa) model."
+  }
+}
