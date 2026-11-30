@@ -26,7 +26,10 @@ echo "[$(date +%T)] $WORLD_FILE: $EXPECTED obstacles, partition $IGN_PARTITION"
 "$IGN" gazebo -s -r "$WORLD_FILE" > "$WORLD_DIR/gazebo.log" 2>&1 &
 GZ_PID=$!
 cleanup() {
+    # SIGTERM, then SIGKILL if the server has not exited after 10 s (it can hang on shutdown)
     kill "$GZ_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$GZ_PID" 2>/dev/null || break; sleep 0.5; done
+    kill -9 "$GZ_PID" 2>/dev/null || true
     wait "$GZ_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
