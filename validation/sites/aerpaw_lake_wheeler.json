@@ -1,0 +1,41 @@
+{
+  "name": "aerpaw_lake_wheeler",
+  "description": "RURAL (open data) - AERPAW Lake Wheeler Road Field Lab (NC State): open agricultural field with tree lines; private Ericsson 4G/5G-NSA base station, NR in n77 at 3.4 GHz, 100 MHz. Most public data are UAV flights (30-110 m), so set rx height per point (--alt-col).",
+  "center": {
+    "lat": 35.72748,
+    "lon": -78.69592
+  },
+  "gnbs": [
+    {
+      "site_id": "aerpaw_tower",
+      "lat": 35.72748,
+      "lon": -78.69592,
+      "height_m": 12.0,
+      "freq_hz": 3400000000.0,
+      "note": "location/height from Dryad doi:10.5061/dryad.gmsbcc30x README; confirm sector azimuths in the AERPAW user manual"
+    }
+  ],
+  "half_size_m": 1000.0,
+  "align": "auto",
+  "max_boxes_per_building": 3,
+  "default_height_m": 7.0,
+  "vegetation": true,
+  "vegetation_height_m": 15.0,
+  "frequency_hz": 3400000000.0,
+  "tx_power_dbm": 18.0,
+  "tx_gain_dbi": 18.0,
+  "rx_height_m": 1.5,
+  "propagation_model": "free_space",
+  "grid": 128,
+  "data_links": {
+    "nr_dataset": "Ericsson 5G NSA network RF and throughput measurements on AERPAW network, Dryad doi:10.5061/dryad.wh70rxx06",
+    "site_reference": "AERPAW PawPrints semicircle dataset, Dryad doi:10.5061/dryad.gmsbcc30x (BS at 35.727480, -78.695920, 12 m)",
+    "catalog": "Curated Wireless Datasets for Aerial Network Research, arXiv:2510.08752"
+  },
+  "measurements": {
+    "preset": "aerpaw_nr",
+    "bin_m": 10,
+    "assign": "nearest",
+    "notes": "Merge RF logs with the GPS/flight log by timestamp first; pass --alt-col <altitude AGL column>."
+  }
+}

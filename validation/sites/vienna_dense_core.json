@@ -1,0 +1,43 @@
+{
+  "align": "auto",
+  "max_boxes_per_building": 4,
+  "min_coverage": 0.9,
+  "level_height_m": 3.0,
+  "vegetation": false,
+  "frequency_hz": 3550000000.0,
+  "tx_power_dbm": 18.0,
+  "tx_gain_dbi": 21.0,
+  "rx_height_m": 1.5,
+  "propagation_model": "3gpp_uma",
+  "grid": 128,
+  "cells_csv": "TODO_path_to_vienna_estimated_cells.csv",
+  "cells": {
+    "band": "n78",
+    "tech_regex": "(?i)nr|5g",
+    "default_height_m": 25.0
+  },
+  "height_raster": null,
+  "ground_raster": null,
+  "raster_stat": "median",
+  "raster_mode": "auto",
+  "data_links": {
+    "dataset": "The Vienna 4G/5G Drive-Test Dataset (TU Wien), Zenodo, CC BY 4.0: https://doi.org/10.5281/zenodo.18322065",
+    "paper": "Wiedner et al., arXiv:2603.02638 (2026)",
+    "note": "Use the NR scanner table (PCTEL IBflex, omni roof antennas) for n78; estimated cells give site lat/lon, height_m, azimuth_deg."
+  },
+  "measurements": {
+    "preset": "vienna_scanner_nr",
+    "bin_m": 10,
+    "notes": "n78 = NR-ARFCN 620000-653333. NR handset data exists for one operator only; the scanner covers all."
+  },
+  "todo_hint": "set cells_csv to the estimated-cells CSV from the Vienna zip (or pass --cells-csv). Run rank_sites.py first and move 'center' onto a site with many samples.",
+  "name": "vienna_dense_core",
+  "description": "URBAN 1 - dense historic core (Innere Stadt, 1st district): 20-30 m perimeter blocks, narrow irregular streets, rooftop macro sites. Hardest case for AABB geometry (streets are not on one grid).",
+  "center": {
+    "lat": 48.2085,
+    "lon": 16.3731
+  },
+  "half_size_m": 400.0,
+  "default_height_m": 21.0,
+  "notes": "For heights add --height-raster <city_model BKM .tif> --ground-raster <GLM .tif> (pip install rasterio pyproj)."
+}
