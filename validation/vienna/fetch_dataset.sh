@@ -5,14 +5,39 @@
 #
 # Record 21372657 = version 5 (the version described in the Scientific Data article).
 # Concept DOI (all versions): 10.5281/zenodo.18322065. Licence CC BY 4.0.
-# Override the record with ZENODO_RECORD=<id>.
+# Override the record with ZENODO_RECORD=<id>, or skip Zenodo entirely with
+# VIENNA_DATASET_URL=<url of the dataset zip> (e.g. a release asset of this repository).
 set -euo pipefail
 
 OUT="${1:-data/zenodo}"
 RECORD="${ZENODO_RECORD:-21372657}"
+UA="gazebo-5g-validation/1.0 (+https://github.com/BestNkhumeleni/5G_heatmap_gazeebo)"
 mkdir -p "$OUT"
 
-curl -sSfL --retry 5 --retry-delay 5 "https://zenodo.org/api/records/$RECORD" -o "$OUT/record.json"
+# get <url> <dest>: one request (curl retries only transient errors); prints the reply on failure
+get() {
+    local code
+    code=$(curl -sSL --retry 3 --retry-delay 10 -A "$UA" -o "$2" -w "%{http_code}" "$1" || true)
+    if [ "$code" != "200" ]; then
+        echo "HTTP $code for $1"
+        head -c 600 "$2" 2>/dev/null | tr -d '\r' | sed 's/^/  | /'; echo
+        return 1
+    fi
+}
+
+if [ -n "${VIENNA_DATASET_URL:-}" ]; then
+    name=$(basename "${VIENNA_DATASET_URL%%\?*}")
+    [ -s "$OUT/$name" ] || get "$VIENNA_DATASET_URL" "$OUT/$name"
+    ls -l "$OUT/$name"
+    exit 0
+fi
+
+if ! get "https://zenodo.org/api/records/$RECORD" "$OUT/record.json"; then
+    echo "Could not read Zenodo record $RECORD from this machine."
+    echo "Download the dataset zip from https://doi.org/10.5281/zenodo.$RECORD yourself and either put it"
+    echo "in $OUT/ or set VIENNA_DATASET_URL to a copy you host (e.g. a release asset of this repository)."
+    exit 1
+fi
 python3 - "$OUT/record.json" > "$OUT/files.tsv" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
@@ -33,7 +58,7 @@ while IFS=$'\t' read -r key size checksum url; do
         echo "cached: $key"
     else
         echo "downloading: $key ($size bytes)"
-        curl -sSfL --retry 5 --retry-delay 10 -o "$dest" "$url"
+        get "$url" "$dest"
     fi
     if [ "${checksum%%:*}" = "md5" ]; then
         got=$(md5sum "$dest" | cut -d' ' -f1)
