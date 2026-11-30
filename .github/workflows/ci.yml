@@ -47,6 +47,7 @@ jobs:
           cmake -S . -B build_ci -DCMAKE_BUILD_TYPE=Release
           cmake --build build_ci -j2
       - name: Headless run - plugin batch query must equal the offline port
+        shell: bash   # -eo pipefail: a failing run_validation.sh must fail the step despite | tee
         env:
           IGN_IP: 127.0.0.1
           PLUGIN_DIR: ${{ github.workspace }}/build_ci
