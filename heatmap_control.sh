@@ -28,6 +28,12 @@ TOPIC_LIST_GNBS="/gnb/heatmap/list_gnbs"
 TOPIC_GNB_LIST="/gnb/heatmap/gnb_list"
 TOPIC_COMBINE_MODE="/gnb/heatmap/set_combine_mode"
 
+# Batch query topics
+TOPIC_QUERY_FILE="/gnb/heatmap/query_file"
+TOPIC_QUERY_FILE_DONE="/gnb/heatmap/query_file_done"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 show_help() {
     echo "RF Heatmap Plugin Control - Multi-gNB Edition"
     echo ""
@@ -61,7 +67,16 @@ show_help() {
     echo "=== Model Commands ==="
     echo "  model <name>             - Switch propagation model"
     echo "                             Options: free_space, 3gpp_umi, 3gpp_uma,"
-    echo "                                      ray_tracing, hybrid"
+    echo "                                      ray_tracing, hybrid, 3gpp_rma"
+    echo "  strict_reflections <on|off> - Opt-in ray-tracing fix (front faces only,"
+    echo "                             unobstructed legs). Default off = thesis behaviour"
+    echo "  sdf_materials <on|off>   - Opt-in per-obstacle materials from SDF <material>"
+    echo ""
+    echo "=== Sector Antennas ==="
+    echo "  sector <id> <boresight_deg> [hpbw] [max_atten]"
+    echo "                           - Give gNB a TR 38.901 sector pattern (boresight = world"
+    echo "                             yaw, degrees CCW from +x; default hpbw 65, max_atten 30)"
+    echo "  omni <id>                - Back to omnidirectional"
     echo ""
     echo "=== Global Config Commands ==="
     echo "  config <params>          - Update global config"
@@ -73,6 +88,14 @@ show_help() {
     echo "=== Interactive Commands ==="
     echo "  query <x> <y> [z]        - Query signal strength at position"
     echo "  listen_clicks            - Listen to click query results"
+    echo "  batch <in.csv> <out.csv> [models]"
+    echo "                           - Evaluate all points of in.csv (columns x,y[,rx_h,point_id])"
+    echo "                             in one request; models comma-separated (default: current)"
+    echo ""
+    echo "=== Real-world Validation (see validation/README.md) ==="
+    echo "  validate <world_dir> [--no-launch] [--models a,b]"
+    echo "                           - Launch the world headless, batch-query all measurement"
+    echo "                             points, cross-check offline and write the report"
     echo ""
     echo "=== Status Commands ==="
     echo "  status                   - Show current status"
@@ -88,6 +111,41 @@ show_help() {
     echo "  $0 update 0 tx_power=40      # Set gNB 0 power to 40 dBm"
     echo "  $0 combine sinr              # Switch to SINR view"
     echo "  $0 center 2                  # Center view on gNB 2"
+}
+
+# ============================================================================
+# Batch query / validation
+# ============================================================================
+
+batch_query() {
+    local in_csv out_csv models
+    in_csv="$(realpath "$1")"
+    out_csv="$(realpath -m "$2")"
+    models="${3:-}"
+    if [ ! -f "$in_csv" ]; then echo "Error: $in_csv not found"; exit 1; fi
+    local req="in=${in_csv};out=${out_csv}"
+    [ -n "$models" ] && req="${req};models=${models}"
+    echo "Batch query: $in_csv -> $out_csv ${models:+(models: $models)}"
+    local done_file
+    done_file="$(mktemp)"
+    timeout "${BATCH_TIMEOUT:-600}" ign topic -e -t $TOPIC_QUERY_FILE_DONE -n 1 > "$done_file" 2>/dev/null &
+    local listener=$!
+    sleep 1
+    ign topic -t $TOPIC_QUERY_FILE -m ignition.msgs.StringMsg -p "data: \"$req\""
+    wait $listener
+    if grep -q "status=ok" "$done_file"; then
+        grep -o 'status=ok[^"]*' "$done_file"
+    else
+        echo "Batch query failed or timed out:"; cat "$done_file"; rm -f "$done_file"; exit 1
+    fi
+    rm -f "$done_file"
+}
+
+set_sector() {
+    local id=$1 boresight=$2 hpbw=${3:-65} atten=${4:-30}
+    echo "gNB [$id]: sector boresight ${boresight} deg, HPBW ${hpbw} deg, max attenuation ${atten} dB"
+    ign topic -t $TOPIC_UPDATE_GNB -m ignition.msgs.StringMsg \
+        -p "data: \"id=$id;boresight=$boresight;hpbw=$hpbw;max_atten=$atten\""
 }
 
 # ============================================================================
@@ -548,6 +606,37 @@ case "$1" in
             off|false|0) set_config "shadowing=false" ;;
             *) echo "Error: Use 'on' or 'off'"; exit 1 ;;
         esac
+        ;;
+    strict_reflections)
+        case "$2" in
+            on|true|1) set_config "strict_reflections=true" ;;
+            off|false|0) set_config "strict_reflections=false" ;;
+            *) echo "Error: Use 'on' or 'off'"; exit 1 ;;
+        esac
+        ;;
+    sdf_materials)
+        case "$2" in
+            on|true|1) set_config "sdf_materials=true" ;;
+            off|false|0) set_config "sdf_materials=false" ;;
+            *) echo "Error: Use 'on' or 'off'"; exit 1 ;;
+        esac
+        ;;
+    sector)
+        if [ -z "$2" ] || [ -z "$3" ]; then echo "Error: sector <id> <boresight_deg> [hpbw] [max_atten]"; exit 1; fi
+        set_sector "$2" "$3" "$4" "$5"
+        ;;
+    omni)
+        if [ -z "$2" ]; then echo "Error: gNB ID required"; exit 1; fi
+        update_gnb "$2" "omni=true"
+        ;;
+    batch)
+        if [ -z "$2" ] || [ -z "$3" ]; then echo "Error: batch <in.csv> <out.csv> [models]"; exit 1; fi
+        batch_query "$2" "$3" "$4"
+        ;;
+    validate)
+        if [ -z "$2" ]; then echo "Error: validate <world_dir> [options]"; exit 1; fi
+        shift
+        exec "$SCRIPT_DIR/validation/run_validation.sh" "$@"
         ;;
     
     # Interactive
