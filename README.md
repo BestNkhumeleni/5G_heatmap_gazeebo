@@ -12,6 +12,54 @@ A rendering plugin for **Ignition Gazebo 6** that computes a **2D ground-plane h
   - 8-bit **RGBA** heatmap image (dBm → color mapping).
 - Includes an example world file showing plugin loading + SDF configuration:
   - `worlds/heatmap_world.sdf`
+- **Real-world validation** against measured 5G RSRP (`validation/`): real-area worlds from
+  OpenStreetMap, measurement mapping, batch queries, metrics and plots. See
+  [`validation/README.md`](validation/README.md).
+- **Batch point query** (`/gnb/heatmap/query_file`), **3GPP RMa** model, optional **sector antenna
+  patterns**, and two **opt-in model fixes** (strict ray-tracing reflections, SDF materials). Every
+  default reproduces the original behaviour.
+
+---
+
+## Real-world Validation (quick start)
+
+```bash
+./validation/selftest/run_selftest.sh                       # pipeline check, no Gazebo needed
+python3 validation/make_world.py --site validation/sites/vienna_midrise.json --cells-csv <cells.csv> --sectors
+python3 validation/prepare_measurements.py --world-dir validation/worlds/vienna_midrise \
+        --csv <scanner_nr.csv> --preset vienna_scanner_nr
+./heatmap_control.sh validate validation/worlds/vienna_midrise   # headless run + report
+```
+
+### New SDF parameters (all optional)
+
+| element | default | meaning |
+|---|---|---|
+| `propagation_model` = `3gpp_rma` | – | TR 38.901 Rural Macro (`rma_avg_building_height` 5 m, `rma_street_width` 20 m) |
+| `rt_strict_reflections` | `false` | ray tracing keeps a reflection only if tx and rx face the wall and both legs are clear |
+| `use_sdf_materials` | `false` | per-obstacle penetration loss / Γ from the visual `<material>` (thesis §3.4.1). Override with `material_loss_{concrete,glass,wood,metal,vegetation}_db` |
+| `gnb_boresight_deg`, `gnb_N_boresight_deg` | omni | sector pattern per gNB (world yaw, deg CCW from +x); also `*_hpbw_deg`, `*_max_atten_db`, `*_downtilt_deg`, `*_vbw_deg`, defaults `sector_*` |
+
+### New topics / commands
+
+| topic | message | `heatmap_control.sh` |
+|---|---|---|
+| `/gnb/heatmap/query_file` | `"in=pts.csv;out=res.csv;models=a,b"` | `batch <in.csv> <out.csv> [models]` |
+| `/gnb/heatmap/query_file_done` | `"status=ok;out=...;points=..;rows=..;seconds=.."` | (waited for by `batch`) |
+| `/gnb/heatmap/config` | `strict_reflections=true`, `sdf_materials=true`, `rma_h=5`, `rma_w=20` | `strict_reflections on`, `sdf_materials on` |
+| `/gnb/heatmap/update_gnb` | `id=1;boresight=120;hpbw=65;max_atten=30` / `id=1;omni=true` | `sector 1 120`, `omni 1` |
+
+### Tests
+
+```bash
+cmake -S tests -B build_tests && cmake --build build_tests      # needs ignition-math6 only
+python3 tests/crosscheck.py --bin build_tests/propagation_crosscheck
+```
+
+`crosscheck.py` checks that the compiled C++ models and `validation/offline_models.py` agree
+(< 1e-6 dB) for all models and options. GitHub Actions (`.github/workflows/ci.yml`) runs this
+check and the self-test. It also builds the plugin on Ubuntu 22.04 with Ignition Fortress and runs
+a headless end-to-end check, which requires the plugin's batch query to equal the offline port.
 
 ---
 
@@ -29,8 +77,10 @@ ign_gnb_heatmap/
 │   └── PropagationModels.cc
 ├── worlds/
 │   └── heatmap_world.sdf
-└── scripts/
-    └── heatmap_control.sh
+├── heatmap_control.sh
+├── validation/            # real-world validation toolkit (see validation/README.md)
+├── tests/                 # standalone model build + C++/Python cross-check
+└── .github/workflows/ci.yml
 ````
 
 ---
