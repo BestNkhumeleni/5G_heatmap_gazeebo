@@ -9,11 +9,14 @@ Error definition (thesis Algorithm 1 / Eq. 4.1 convention, path-loss domain):
   L_meas = P_ref - RSRP is the measured coupling loss (it still contains the antenna gains),
   C = G_tx + G_rx is one unknown constant per model and configuration. C is estimated
   leave-one-site-out: the value used for a site is the mean of (PL_sim - L_meas) over all
-  OTHER sites, so no site is scored with an offset fitted on its own data.
+  OTHER sites, so no site is scored with an offset fitted on its own data. The column C-hat is
+  the mean over all sites, i.e. the effective antenna gain each model implies.
+Bins where the plugin returns its -150 dBm output floor (the model predicts no usable signal)
+are reported as not valid and excluded from C and from the error statistics.
 Two aggregations:
-  best  - per 10 m bin, the strongest measured cell of the site versus the strongest predicted
-          cell of the same site (what the heatmap shows: best-server coverage)
-  cell  - every (bin, cell) local mean versus the prediction for that cell
+  best - per 10 m bin, the strongest measured cell of the site versus the strongest predicted
+         cell of the same site (what the heatmap shows: best-server coverage)
+  cell - every (bin, cell) local mean versus the prediction for that cell
 """
 from __future__ import annotations
 
@@ -30,19 +33,28 @@ P_TX = 60.0
 MODEL_ORDER = ["free_space", "3gpp_umi", "3gpp_uma", "3gpp_rma", "ray_tracing", "hybrid"]
 LABEL = {"free_space": "Free Space", "3gpp_umi": "3GPP UMi", "3gpp_uma": "3GPP UMa", "3gpp_rma": "3GPP RMa",
          "ray_tracing": "Ray Tracing", "hybrid": "Hybrid"}
-VARIANT_LABEL = {"base": "Thesis configuration", "ext": "Extended configuration"}
+VARIANTS = ["base", "strict", "sector", "ext"]
+VARIANT_LABEL = {"base": "Thesis configuration", "strict": "Strict reflections",
+                 "sector": "Sector pattern", "ext": "Sector pattern + strict reflections"}
+VARIANT_SHORT = {"base": "Thesis (omni)", "strict": "Strict refl.", "sector": "Sector pattern",
+                 "ext": "Sector + strict"}
 DIST_EDGES = [50, 100, 150, 200, 300, 400, 500, 600]
+HPBW, AMAX = 65.0, 30.0
 
 
 # --------------------------------------------------------------------------------------
 # assembly
 # --------------------------------------------------------------------------------------
+def site_variants(d):
+    return [v for v in VARIANTS if os.path.exists(os.path.join(d, f"pred_{v}.csv"))]
+
+
 def assemble(out):
     sel = json.load(open(os.path.join(out, "sites_selected.json"), encoding="utf-8"))
     cells_all, best_all = [], []
     for s in sel["sites"]:
         d = os.path.join(out, "sites", s["label"])
-        if not os.path.exists(os.path.join(d, "pred_base.csv")):
+        if "base" not in site_variants(d):
             print(f"  {s['label']}: no predictions, skipped")
             continue
         pts = pd.read_csv(os.path.join(d, "points.csv"))
@@ -50,19 +62,23 @@ def assemble(out):
         prefs = {c["pci"]: c["pref_dbm"] for c in s["cells"] if c.get("pref_dbm") is not None}
         fill = float(np.median(list(prefs.values()))) if prefs else np.nan
         pref_of = {c["pci"]: prefs.get(c["pci"], fill) for c in s["cells"]}
+        az_of = {c["pci"]: c.get("azimuth_deg") for c in s["cells"]}
+        src_of = {c["pci"]: c.get("azimuth_src") for c in s["cells"]}
         info = dict(site=s["label"], cls=s["cls"])
-        for v in ("base", "ext"):
-            p = os.path.join(d, f"pred_{v}.csv")
-            if not os.path.exists(p):
+        pcols = ["point_id", "x", "y", "d2d_m", "bearing_deg", "los", "walls"]
+        for v in site_variants(d):
+            if f"gnb_{v}" not in meas:
                 continue
-            pred = pd.read_csv(p)
+            pred = pd.read_csv(os.path.join(d, f"pred_{v}.csv"))
             pred["pl_sim"] = P_TX - pred["signal_dbm"]
             pred["floored"] = pred["signal_dbm"] <= -149.99
             # ---- per cell
             m = meas.merge(pred[["point_id", "model", "gnb_name", "pl_sim", "floored"]],
                            left_on=["point_id", f"gnb_{v}"], right_on=["point_id", "gnb_name"])
-            m = m.merge(pts[["point_id", "x", "y", "d2d_m", "bearing_deg", "los", "walls"]], on="point_id")
+            m = m.merge(pts[pcols], on="point_id")
             m["e_raw"] = m["pl_sim"] - m["L_db"]
+            m["az"] = m["pci"].map(az_of)
+            m["az_src"] = m["pci"].map(src_of)
             m = m.assign(variant=v, **info)
             cells_all.append(m)
             # ---- best server
@@ -79,13 +95,11 @@ def assemble(out):
             b = mb.merge(pb, on="point_id")
             b["pl_sim"] = b["pref_dbm"] - b["rsrp_pred_raw"]
             b["e_raw"] = b["pl_sim"] - b["L_db"]
-            b = b.merge(pts[["point_id", "x", "y", "d2d_m", "bearing_deg", "los", "walls"]], on="point_id")
+            b = b.merge(pts[pcols], on="point_id")
             b = b.assign(variant=v, **info)
             best_all.append(b)
-    cells = pd.concat(cells_all, ignore_index=True)
-    best = pd.concat(best_all, ignore_index=True)
-    cells = cells.dropna(subset=["L_db", "pl_sim"])
-    best = best.dropna(subset=["L_db", "pl_sim"])
+    cells = pd.concat(cells_all, ignore_index=True).dropna(subset=["L_db", "pl_sim"])
+    best = pd.concat(best_all, ignore_index=True).dropna(subset=["L_db", "pl_sim"])
     return sel, calibrate(best), calibrate(cells)
 
 
@@ -101,10 +115,7 @@ def _plugin_name(site_dir, v, pci):
 
 
 def calibrate(df):
-    """Leave-one-site-out estimate of the constant C per (variant, model).
-
-    Bins where the plugin returned its -150 dBm floor carry no path-loss value (the model predicts
-    no usable signal); they are counted in `valid` but excluded from C and from the error metrics."""
+    """Leave-one-site-out estimate of C per (variant, model), from bins with a valid prediction."""
     df = df.copy()
     df["C"] = np.nan
     ok = ~df["floored"].astype(bool)
@@ -120,11 +131,11 @@ def calibrate(df):
 
 def metrics(g):
     n_all = len(g)
+    if n_all < 3:
+        return None
     v = g[~g["floored"].astype(bool)]
     e = v["e"].to_numpy(float)
     n = len(e)
-    if n_all < 3:
-        return None
     out = dict(n=n, n_all=n_all, valid=100.0 * n / n_all)
     if n < 3:
         return out | dict(C=np.nan, me=np.nan, mae=np.nan, rmse=np.nan, sd=np.nan, r=np.nan, w3=np.nan,
@@ -153,6 +164,28 @@ def metric_table(df, agg):
     return pd.DataFrame(rows)
 
 
+def pattern_db(dphi):
+    return -np.minimum(12.0 * (np.asarray(dphi, float) / HPBW) ** 2, AMAX)
+
+
+def directivity_table(cells):
+    """Measured effective gain versus angle off the cell azimuth: mean of PL_sim - L per 15 deg bin
+    for the omnidirectional 3GPP UMa prediction, relative to the boresight bin."""
+    g = cells[(cells["variant"] == "base") & (cells["model"] == "3gpp_uma") & ~cells["floored"].astype(bool)].copy()
+    g = g.dropna(subset=["az"])
+    g["dphi"] = ((g["bearing_deg"] - g["az"] + 180.0) % 360.0 - 180.0).abs()
+    edges = np.arange(0, 181, 15)
+    g["bin"] = pd.cut(g["dphi"], edges, include_lowest=True)
+    rows = []
+    for src, gs in [("all", g)] + list(g.groupby("az_src")):
+        t = gs.groupby("bin", observed=True)["e_raw"].agg(["count", "mean", "std"]).reset_index()
+        ref = t["mean"].iloc[0]
+        for _, r in t.iterrows():
+            rows.append(dict(azimuth_source=src, lo=r["bin"].left, hi=r["bin"].right, n=int(r["count"]),
+                             gain_rel_db=float(r["mean"] - ref), sd_db=float(r["std"])))
+    return pd.DataFrame(rows)
+
+
 # --------------------------------------------------------------------------------------
 # LaTeX
 # --------------------------------------------------------------------------------------
@@ -178,121 +211,134 @@ def models_present(mt):
     return [m for m in MODEL_ORDER if m in have]
 
 
-def tex_results(mt, agg, label, caption):
-    L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{llrrrrrrrrr}", "\\toprule",
-         "Configuration & Model & Valid & $\\hat{C}$ & ME & MAE & RMSE & SD & Corr. & $\\pm$6\\,dB & Acc. \\\\",
-         " & & (\\%) & (dB) & (dB) & (dB) & (dB) & (dB) & & (\\%) & (\\%) \\\\", "\\midrule"]
+def vmark(r):
+    return "" if r is None or r.valid >= 99.5 else f"$^{{{r.valid:.0f}\\%}}$"
+
+
+def table(caption, label, colspec, head, body, size="\\small", sep="4pt"):
+    return "\n".join(["\\begin{table}[htbp]", "\\centering", size, f"\\setlength{{\\tabcolsep}}{{{sep}}}",
+                      f"\\caption{{{caption}}}", f"\\label{{{label}}}", f"\\begin{{tabular}}{{{colspec}}}",
+                      "\\toprule"] + head + ["\\midrule"] + body + ["\\bottomrule", "\\end{tabular}",
+                                                                    "\\end{table}"]) + "\n"
+
+
+def tex_results(mt, caption, label, v="base", agg="best"):
+    head = ["Model & Valid & $\\hat{C}$ & ME & MAE & RMSE & SD & Corr. & $\\pm$6\\,dB & Acc. \\\\",
+            " & (\\%) & (dB) & (dB) & (dB) & (dB) & (dB) & & (\\%) & (\\%) \\\\"]
+    body = []
+    for model in models_present(mt):
+        r = pick(mt, agg, v, model)
+        if r is None:
+            continue
+        w6 = "--" if not np.isfinite(r.w6) else f"{r.w6:.0f}"
+        body.append(f"{LABEL[model]} & {r.valid:.0f} & {f1(r.C)} & {fs(r.me)} & {f1(r.mae)} & {f1(r.rmse)} & "
+                    f"{f1(r.sd)} & {f2(r.r)} & {w6} & {f1(r.acc)} \\\\")
+    return table(caption, label, "lrrrrrrrrr", head, body)
+
+
+def tex_losnlos(mt, caption, label, v="base", agg="best"):
     ms = models_present(mt)
-    for vi, v in enumerate(("base", "ext")):
-        if vi:
-            L.append("\\midrule")
-        first = True
-        for model in ms:
+    nl = pick(mt, agg, v, ms[0], "LOS")
+    nn = pick(mt, agg, v, ms[0], "NLOS")
+    head = [f" & \\multicolumn{{4}}{{c}}{{LOS ($N={int(nl.n_all) if nl is not None else 0}$)}} & "
+            f"\\multicolumn{{4}}{{c}}{{NLOS ($N={int(nn.n_all) if nn is not None else 0}$)}} \\\\",
+            "\\cmidrule(lr){2-5}\\cmidrule(lr){6-9}",
+            "Model & ME & MAE & SD & Corr. & ME & MAE & SD & Corr. \\\\",
+            " & (dB) & (dB) & (dB) & & (dB) & (dB) & (dB) & \\\\"]
+    body = []
+    for model in ms:
+        cells = []
+        for grp in ("LOS", "NLOS"):
+            r = pick(mt, agg, v, model, grp)
+            if r is None:
+                cells += ["--"] * 4
+                continue
+            cells += [fs(r.me), f1(r.mae), f1(r.sd) + vmark(r), f2(r.r)]
+        body.append(f"{LABEL[model]} & " + " & ".join(cells) + " \\\\")
+    return table(caption, label, "lrrrrrrrr", head, body)
+
+
+def tex_variants(mt, caption, label, agg="best"):
+    vs = [v for v in VARIANTS if (mt["variant"] == v).any()]
+    head = [" & " + " & ".join(f"\\multicolumn{{3}}{{c}}{{{VARIANT_SHORT[v]}}}" for v in vs) + " \\\\",
+            "".join(f"\\cmidrule(lr){{{2 + 3 * i}-{4 + 3 * i}}}" for i in range(len(vs))),
+            "Model" + " & $\\hat{C}$ & SD & Corr." * len(vs) + " \\\\",
+            " & (dB) & (dB) & " * len(vs) + " \\\\"]
+    body = []
+    for model in models_present(mt):
+        cells = []
+        for v in vs:
             r = pick(mt, agg, v, model)
             if r is None:
+                cells += ["--"] * 3
                 continue
-            cfg = f"\\multirow{{{len(ms)}}}{{*}}{{\\shortstack[l]{{{VARIANT_LABEL[v].replace(' configuration', '')}\\\\configuration}}}}" if first else ""
-            first = False
-            w6 = "--" if not np.isfinite(r.w6) else f"{r.w6:.0f}"
-            L.append(f"{cfg} & {LABEL[model]} & {r.valid:.0f} & {f1(r.C)} & {fs(r.me)} & {f1(r.mae)} & {f1(r.rmse)} & "
-                     f"{f1(r.sd)} & {f2(r.r)} & {w6} & {f1(r.acc)} \\\\")
-    L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-    return "\n".join(L) + "\n"
+            cells += [f1(r.C), f1(r.sd) + vmark(r), f2(r.r)]
+        body.append(f"{LABEL[model]} & " + " & ".join(cells) + " \\\\")
+    return table(caption, label, "l" + "rrr" * len(vs), head, body, size="\\footnotesize", sep="3.5pt")
 
 
-def tex_losnlos(mt, agg, label, caption):
+def tex_cells(mt, caption, label):
+    head = [" & \\multicolumn{4}{c}{Best server per bin} & \\multicolumn{4}{c}{Every detected cell per bin} \\\\",
+            "\\cmidrule(lr){2-5}\\cmidrule(lr){6-9}",
+            " & \\multicolumn{2}{c}{Omni} & \\multicolumn{2}{c}{Sector} "
+            "& \\multicolumn{2}{c}{Omni} & \\multicolumn{2}{c}{Sector} \\\\",
+            "\\cmidrule(lr){2-3}\\cmidrule(lr){4-5}\\cmidrule(lr){6-7}\\cmidrule(lr){8-9}",
+            "Model & SD & Corr. & SD & Corr. & SD & Corr. & SD & Corr. \\\\"]
+    body = []
+    for model in models_present(mt):
+        vals = []
+        for agg in ("best", "cell"):
+            for v in ("base", "sector"):
+                r = pick(mt, agg, v, model)
+                vals += ["--", "--"] if r is None else [f1(r.sd) + vmark(r), f2(r.r)]
+        body.append(f"{LABEL[model]} & " + " & ".join(vals) + " \\\\")
+    return table(caption, label, "lrrrrrrrr", head, body)
+
+
+def tex_persite(mt, sel, caption, label, v="base", agg="best"):
     ms = models_present(mt)
-    L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{llrrrrrr}", "\\toprule",
-         " & & \\multicolumn{3}{c}{LOS} & \\multicolumn{3}{c}{NLOS} \\\\",
-         "\\cmidrule(lr){3-5}\\cmidrule(lr){6-8}",
-         "Configuration & Model & ME (dB) & MAE (dB) & SD (dB) & ME (dB) & MAE (dB) & SD (dB) \\\\", "\\midrule"]
-    for vi, v in enumerate(("base", "ext")):
-        if vi:
-            L.append("\\midrule")
-        first = True
-        for model in ms:
-            a, b = pick(mt, agg, v, model, "LOS"), pick(mt, agg, v, model, "NLOS")
-            if a is None and b is None:
-                continue
-            cfg = f"\\multirow{{{len(ms)}}}{{*}}{{\\shortstack[l]{{{VARIANT_LABEL[v].replace(' configuration', '')}\\\\configuration}}}}" if first else ""
-            first = False
-            ca = (fs(a.me), f1(a.mae), f1(a.sd)) if a is not None else ("--",) * 3
-            cb = (fs(b.me), f1(b.mae), f1(b.sd)) if b is not None else ("--",) * 3
-            L.append(f"{cfg} & {LABEL[model]} & {' & '.join(ca)} & {' & '.join(cb)} \\\\")
-    L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-    return "\n".join(L) + "\n"
-
-
-def tex_persite(mt, agg, sel, label, caption, v):
-    ms = models_present(mt)
-    L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{ll r " + "r" * len(ms) + "}", "\\toprule",
-         "Site & Morphology & $N$ & " + " & ".join(LABEL[m] for m in ms) + " \\\\", "\\midrule"]
+    head = ["Site & $N$ & " + " & ".join(LABEL[m] for m in ms) + " \\\\"]
+    body = []
     for s in sel["sites"]:
-        cells = []
-        n = None
+        cells, n = [], None
         for model in ms:
             r = pick(mt, agg, v, model, f"site={s['label']}")
-            cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f}/{r.me:+.1f}")
-            n = n or (None if r is None else int(r.n_all))
+            if r is None:
+                cells.append("--")
+                continue
+            n = n or int(r.n_all)
+            mark = "" if r.valid >= 99.5 else "$^\\ast$"
+            cells.append("--" if not np.isfinite(r.sd) else f"{r.sd:.1f} ({r.me:+.1f}){mark}")
         if n is None:
             continue
-        L.append(f"{s['label']} & {s['cls']} & {n} & " + " & ".join(cells) + " \\\\")
-    L.append("\\midrule")
+        body.append(f"{s['label']} & {n} & " + " & ".join(cells) + " \\\\")
+    body.append("\\midrule")
     cells, n = [], None
     for model in ms:
         r = pick(mt, agg, v, model)
-        cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f}/{r.me:+.1f}")
         n = n or (None if r is None else int(r.n_all))
-    L.append(f"All & & {n} & " + " & ".join(cells) + " \\\\")
-    L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-    return "\n".join(L) + "\n"
+        mark = "" if r is None or r.valid >= 99.5 else "$^\\ast$"
+        cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f} ({r.me:+.1f}){mark}")
+    body.append(f"All & {n} & " + " & ".join(cells) + " \\\\")
+    return table(caption, label, "lr" + "r" * len(ms), head, body, size="\\footnotesize", sep="3.5pt")
 
 
-def tex_cells(mt_cell, mt_best, label, caption):
-    ms = models_present(mt_cell)
-    L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{lrrrrrrrr}", "\\toprule",
-         " & \\multicolumn{4}{c}{Best server per bin} & \\multicolumn{4}{c}{Every cell per bin} \\\\",
-         "\\cmidrule(lr){2-5}\\cmidrule(lr){6-9}",
-         " & \\multicolumn{2}{c}{Omni (thesis)} & \\multicolumn{2}{c}{Sector (ext.)} "
-         "& \\multicolumn{2}{c}{Omni (thesis)} & \\multicolumn{2}{c}{Sector (ext.)} \\\\",
-         "\\cmidrule(lr){2-3}\\cmidrule(lr){4-5}\\cmidrule(lr){6-7}\\cmidrule(lr){8-9}",
-         "Model & SD & Corr. & SD & Corr. & SD & Corr. & SD & Corr. \\\\", "\\midrule"]
-    for model in ms:
-        vals = []
-        for mt, agg in ((mt_best, "best"), (mt_cell, "cell")):
-            for v in ("base", "ext"):
-                r = pick(mt, agg, v, model)
-                vals += ["--", "--"] if r is None else [f1(r.sd), f2(r.r)]
-        L.append(f"{LABEL[model]} & " + " & ".join(vals) + " \\\\")
-    L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-    return "\n".join(L) + "\n"
-
-
-def tex_sites(sel, psum, label, caption):
+def tex_sites(sel, psum, caption, label):
     ps = psum.set_index("site") if psum is not None else None
-    L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{llrrrrrrrrr}", "\\toprule",
-         "Site & Morphology & BCF & $\\bar{h}_\\mathrm{b}$ & $\\Delta z$ & $h_\\mathrm{BS}$ & Cells & Boxes & Bins & LOS & $\\tilde{d}$ \\\\",
-         " & & (\\%) & (m) & (m) & (m) & & & & (\\%) & (m) \\\\", "\\midrule"]
+    head = ["Site & Morphology & BCF & $\\bar{h}_\\mathrm{b}$ & $\\Delta z$ & $h_\\mathrm{BS}$ & Cells & Boxes & "
+            "Bins & LOS & $\\tilde{d}$ \\\\",
+            " & & (\\%) & (m) & (m) & (m) & & & & (\\%) & (m) \\\\"]
+    body = []
     for s in sel["sites"]:
         if ps is None or s["label"] not in ps.index:
             continue
         p = ps.loc[s["label"]]
         h = f"{s['h_used']:.0f}" + ("$^\\dagger$" if abs(s["h_used"] - s["h_est"]) > 0.05 else "")
-        L.append(f"{s['label']} & {s['cls']} & {100 * s['bcf']:.0f} & {s['h_mean']:.1f} & {s.get('relief_m') or 0:.0f} & {h} & "
-                 f"{len(s['cells'])} & "
-                 f"{int(s.get('boxes', 0))} & {int(p['points'])} & {100 * p['los_frac']:.0f} & {p['d_med']:.0f} \\\\")
-    L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
-    return "\n".join(L) + "\n"
+        nds = sum(1 for c in s["cells"] if c.get("azimuth_src") == "dataset")
+        body.append(f"{s['label']} & {s['cls']} & {100 * s['bcf']:.0f} & {s['h_mean']:.1f} & "
+                    f"{s.get('relief_m') or 0:.0f} & {h} & {len(s['cells'])} ({nds}) & {int(s.get('boxes', 0))} & "
+                    f"{int(p['points'])} & {100 * p['los_frac']:.0f} & {p['d_med']:.0f} \\\\")
+    return table(caption, label, "llrrrrrrrrr", head, body)
 
 
 # --------------------------------------------------------------------------------------
@@ -314,53 +360,59 @@ COLORS = {"free_space": "#7f7f7f", "3gpp_umi": "#1f77b4", "3gpp_uma": "#2ca02c",
 
 def fig_scatter(plt, df, v, path):
     ms = [m for m in MODEL_ORDER if m in set(df["model"])]
-    fig, axes = plt.subplots(2, 3, figsize=(6.3, 4.4), sharex=True, sharey=True)
-    df = df[~df["floored"].astype(bool)]
-    lo = np.nanpercentile(np.r_[df["pl_ref"], df["pl_sim"]], 0.5) - 3
-    hi = np.nanpercentile(np.r_[df["pl_ref"], df["pl_sim"]], 99.5) + 3
+    sub = df[(df["variant"] == v)]
+    ok = sub[~sub["floored"].astype(bool)]
+    lo = np.nanpercentile(np.r_[ok["pl_ref"], ok["pl_sim"]], 0.5) - 3
+    hi = np.nanpercentile(np.r_[ok["pl_ref"], ok["pl_sim"]], 99.5) + 3
+    fig, axes = plt.subplots(2, 3, figsize=(6.3, 4.6), sharex=True, sharey=True)
     for ax, model in zip(axes.ravel(), ms):
-        g = df[(df["variant"] == v) & (df["model"] == model)]
-        for los, col, lab in ((1, "#1f77b4", "LOS"), (0, "#d62728", "NLOS")):
-            gg = g[g["los"] == los]
-            ax.scatter(gg["pl_ref"], gg["pl_sim"], s=2, alpha=0.35, color=col, label=lab, rasterized=True)
+        g = sub[sub["model"] == model]
+        gv = g[~g["floored"].astype(bool)]
+        for los, col, lab in ((0, "#d62728", "NLOS"), (1, "#1f77b4", "LOS")):
+            gg = gv[gv["los"] == los]
+            ax.scatter(gg["pl_ref"], gg["pl_sim"], s=2, alpha=0.3, color=col, label=lab, rasterized=True, lw=0)
         ax.plot([lo, hi], [lo, hi], "k-", lw=0.8)
         ax.plot([lo, hi], [lo + 6, hi + 6], "k:", lw=0.6)
         ax.plot([lo, hi], [lo - 6, hi - 6], "k:", lw=0.6)
         m = metrics(g)
-        ax.set_title(f"{LABEL[model]}\nSD {m['sd']:.1f} dB, Corr. {m['r']:.2f}" if m else LABEL[model])
+        t = f"{LABEL[model]}\nSD {m['sd']:.1f} dB, Corr. {m['r']:.2f}" if m and np.isfinite(m["sd"]) else LABEL[model]
+        if m and m["valid"] < 99.5:
+            t = t.replace("\n", f" ({m['valid']:.0f}% valid)\n")
+        ax.set_title(t, fontsize=8)
         ax.set_xlim(lo, hi)
         ax.set_ylim(lo, hi)
         ax.set_aspect("equal")
     for ax in axes[1]:
-        ax.set_xlabel("measured PL (dB)")
+        ax.set_xlabel("measured path loss $L+\\hat{C}$ (dB)")
     for ax in axes[:, 0]:
-        ax.set_ylabel("simulated PL (dB)")
+        ax.set_ylabel("plugin path loss (dB)")
     axes[0, 0].legend(loc="upper left", markerscale=4, frameon=True)
     for ax in axes.ravel()[len(ms):]:
         ax.axis("off")
     fig.tight_layout()
-    fig.savefig(path)
+    fig.savefig(path, dpi=300)
     plt.close(fig)
 
 
-def fig_cdf(plt, df, path):
-    fig, ax = plt.subplots(1, 1, figsize=(6.3, 2.9))
-    for model in [m for m in MODEL_ORDER if m in set(df["model"])]:
-        for v, ls in (("base", "-"), ("ext", "--")):
+def fig_cdf(plt, df, path, variants=("base", "ext")):
+    fig, axes = plt.subplots(1, len(variants), figsize=(6.3, 2.7), sharey=True)
+    for ax, v in zip(np.atleast_1d(axes), variants):
+        for model in [m for m in MODEL_ORDER if m in set(df["model"])]:
             g = df[(df["variant"] == v) & (df["model"] == model)]
             if g.empty:
                 continue
             e = np.sort(np.abs(g["e"].dropna().to_numpy()))
             if not len(e):
                 continue
-            # CDF over ALL bins: floor-clipped bins (no prediction) count as errors beyond the axis
-            ax.plot(e, np.arange(1, len(e) + 1) / len(g), ls, color=COLORS[model], lw=1.2,
-                    label=f"{LABEL[model]} ({'thesis' if v == 'base' else 'extended'})")
-    ax.axvline(6, color="k", lw=0.7, ls=":")
-    ax.set_xlim(0, 30)
-    ax.set_xlabel("absolute error $|e|$ (dB)")
-    ax.set_ylabel("CDF")
-    ax.legend(ncol=2, loc="lower right")
+            # CDF over ALL bins: bins without a valid prediction keep the curve below 1
+            ax.plot(e, np.arange(1, len(e) + 1) / len(g), "-", color=COLORS[model], lw=1.2, label=LABEL[model])
+        ax.axvline(6, color="k", lw=0.7, ls=":")
+        ax.set_xlim(0, 30)
+        ax.set_ylim(0, 1)
+        ax.set_xlabel("absolute error $|e|$ (dB)")
+        ax.set_title(VARIANT_LABEL[v], fontsize=8.5)
+    np.atleast_1d(axes)[0].set_ylabel("CDF over all bins")
+    np.atleast_1d(axes)[-1].legend(loc="lower right")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
@@ -368,10 +420,10 @@ def fig_cdf(plt, df, path):
 
 def fig_distance(plt, df, v, path):
     fig, ax = plt.subplots(1, 1, figsize=(6.3, 2.8))
-    ms = [m for m in MODEL_ORDER if m in set(df["model"])]
+    ms = [m for m in MODEL_ORDER if m in set(df["model"]) and m != "free_space"]
     w = 0.8 / len(ms)
     for k, model in enumerate(ms):
-        g = df[(df["variant"] == v) & (df["model"] == model)]
+        g = df[(df["variant"] == v) & (df["model"] == model) & ~df["floored"].astype(bool)]
         xs, mu, sd = [], [], []
         for i, (lo, hi) in enumerate(zip(DIST_EDGES[:-1], DIST_EDGES[1:])):
             gg = g[(g["d2d_m"] >= lo) & (g["d2d_m"] < hi)]
@@ -383,38 +435,68 @@ def fig_distance(plt, df, v, path):
     ax.axhline(0, color="k", lw=0.7)
     ax.set_xticks(range(len(DIST_EDGES) - 1))
     ax.set_xticklabels([f"{lo}-{hi}" for lo, hi in zip(DIST_EDGES[:-1], DIST_EDGES[1:])])
-    ax.set_xlabel("2D distance to the gNB (m)")
+    ax.set_xlabel("2D distance between gNB and bin (m)")
     ax.set_ylabel("error $e$ (dB), mean $\\pm$ SD")
-    ax.legend(ncol=3, loc="best")
+    ax.legend(ncol=5, loc="upper center", bbox_to_anchor=(0.5, 1.17), frameon=False)
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
 
 
-def fig_site_maps(plt, out, sel, best, model, v, path, ncols=3):
-    sites = [s for s in sel["sites"] if (best["site"] == s["label"]).any()]
+def fig_directivity(plt, dt, path):
+    fig, ax = plt.subplots(1, 1, figsize=(6.3, 2.7))
+    phi = np.linspace(0, 180, 361)
+    ax.plot(phi, pattern_db(phi), "k-", lw=1.2, label="TR 38.901 sector pattern (HPBW 65$^\\circ$, $A_m$ = 30 dB)")
+    sty = {"all": ("o", "#2ca02c", "measured, all cells"), "dataset": ("s", "#1f77b4", "measured, dataset azimuth"),
+           "scanner centroid": ("^", "#ff7f0e", "measured, azimuth from scanner data")}
+    for src, g in dt.groupby("azimuth_source"):
+        mk, col, lab = sty.get(src, ("x", "k", src))
+        x = 0.5 * (g["lo"] + g["hi"]) + {"all": 0.0, "dataset": -2.0}.get(src, 2.0)
+        if src == "all":
+            ax.errorbar(x, g["gain_rel_db"], yerr=g["sd_db"] / np.sqrt(g["n"]) * 1.96, fmt=mk + "-", ms=4,
+                        color=col, lw=1.2, capsize=2, label=lab + " (95% CI)")
+        else:
+            ax.plot(x, g["gain_rel_db"], mk, ms=3.5, color=col, alpha=0.8, label=lab)
+    ax.set_xlim(0, 180)
+    ax.set_ylim(-32, 5)
+    ax.set_xticks(range(0, 181, 30))
+    ax.set_xlabel("angle between bin bearing and cell azimuth (deg)")
+    ax.set_ylabel("relative gain (dB)")
+    ax.legend(loc="lower left", fontsize=7)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def fig_site_maps(plt, out, sel, best, model, v, path, ncols=4):
+    import matplotlib.patches as mpatches
+    from matplotlib.collections import PatchCollection
+    sites = [s for s in sel["sites"] if ((best["site"] == s["label"]) & (best["variant"] == v)).any()]
     n = len(sites)
     nrows = math.ceil(n / ncols)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(6.3, 2.25 * nrows + 0.3), squeeze=False)
-    import matplotlib.patches as mpatches
+    fig, axes = plt.subplots(nrows, ncols, figsize=(6.3, 1.62 * nrows + 0.5), squeeze=False)
     sc = None
     for ax, s in zip(axes.ravel(), sites):
         d = os.path.join(out, "sites", s["label"])
-        bx = pd.read_csv(os.path.join(d, "base", "boxes.csv"))
-        bx = bx[bx["kind"] == "building"]
-        for _, b in bx.iterrows():
-            ax.add_patch(mpatches.Rectangle((b.cx - b.sx / 2, b.cy - b.sy / 2), b.sx, b.sy, lw=0,
-                                            color=plt.cm.Greys(0.25 + 0.6 * min(b.z1, 40) / 40)))
+        bp = os.path.join(d, "base", "boxes.csv")
+        if os.path.exists(bp):
+            bx = pd.read_csv(bp)
+            bx = bx[bx["kind"] == "building"]
+            rects = [mpatches.Rectangle((r.cx - r.sx / 2, r.cy - r.sy / 2), r.sx, r.sy) for r in bx.itertuples()]
+            pcol = PatchCollection(rects, cmap="Greys", lw=0)
+            pcol.set_array(np.clip(bx["z1"].to_numpy(), 0, 40))
+            pcol.set_clim(-15, 45)
+            ax.add_collection(pcol)
         g = best[(best["site"] == s["label"]) & (best["variant"] == v) & (best["model"] == model)]
-        sc = ax.scatter(g["x"], g["y"], c=g["e"], cmap="coolwarm", vmin=-15, vmax=15, s=3, lw=0, zorder=3)
-        ax.plot(0, 0, marker="^", color="k", ms=6, zorder=4)
-        meta = json.load(open(os.path.join(d, "ext", "site_meta.json"), encoding="utf-8"))
+        sc = ax.scatter(g["x"], g["y"], c=g["e"], cmap="coolwarm", vmin=-20, vmax=20, s=1.6, lw=0, zorder=3)
+        ax.plot(0, 0, marker="^", color="k", ms=5, zorder=4)
+        meta = json.load(open(os.path.join(d, "base", "site_meta.json"), encoding="utf-8"))
         for c in s["cells"]:
             if c.get("azimuth_deg") is None:
                 continue
             yaw = math.radians((90.0 - c["azimuth_deg"]) - meta["frame"]["rotation_deg"])
-            ax.annotate("", xy=(120 * math.cos(yaw), 120 * math.sin(yaw)), xytext=(0, 0),
-                        arrowprops=dict(arrowstyle="->", lw=0.9, color="k"), zorder=4)
+            ax.annotate("", xy=(170 * math.cos(yaw), 170 * math.sin(yaw)), xytext=(0, 0),
+                        arrowprops=dict(arrowstyle="->", lw=0.8, color="k"), zorder=4)
         h = 620
         ax.set_xlim(-h, h)
         ax.set_ylim(-h, h)
@@ -422,35 +504,15 @@ def fig_site_maps(plt, out, sel, best, model, v, path, ncols=3):
         ax.set_xticks([])
         ax.set_yticks([])
         ax.grid(False)
-        ax.set_title(f"{s['label']} ({s['cls']})", fontsize=8)
+        ax.set_title(f"{s['label']} ({s['cls']})", fontsize=7.5, pad=2)
     for ax in axes.ravel()[n:]:
         ax.axis("off")
+    fig.subplots_adjust(wspace=0.04, hspace=0.18, right=0.88)
     if sc is not None:
-        cb = fig.colorbar(sc, ax=axes.ravel().tolist(), shrink=0.8, pad=0.02)
-        cb.set_label(f"error $e$ (dB), {LABEL[model]}")
-    fig.savefig(path)
-    plt.close(fig)
-
-
-def fig_overview(plt, out, sel, path):
-    rank = pd.read_csv(os.path.join(out, "site_ranking.csv"))
-    fig, ax = plt.subplots(1, 1, figsize=(6.3, 4.6))
-    ax.scatter(rank["lon"], rank["lat"], s=6 + rank["bins"] / 40.0, color="#bbbbbb", lw=0, label="estimated n78 gNBs")
-    mk = {"dense urban": ("s", "#d62728"), "urban": ("o", "#ff7f0e"), "suburban": ("D", "#2ca02c")}
-    done = set()
-    for s in sel["sites"]:
-        m, c = mk.get(s["cls"], ("o", "k"))
-        ax.scatter([s["lon"]], [s["lat"]], marker=m, color=c, s=40, edgecolor="k", lw=0.6, zorder=3,
-                   label=s["cls"] if s["cls"] not in done else None)
-        done.add(s["cls"])
-        ax.annotate(s["label"], (s["lon"], s["lat"]), xytext=(4, 4), textcoords="offset points", fontsize=8)
-    ax.plot(16.37317, 48.20849, "k*", ms=8, label="Stephansplatz")
-    ax.set_xlabel("longitude (deg)")
-    ax.set_ylabel("latitude (deg)")
-    ax.set_aspect(1.0 / math.cos(math.radians(48.2)))
-    ax.legend(loc="best")
-    fig.tight_layout()
-    fig.savefig(path)
+        cax = fig.add_axes([0.9, 0.2, 0.015, 0.6])
+        cb = fig.colorbar(sc, cax=cax)
+        cb.set_label(f"error $e$ (dB), {LABEL[model]}", fontsize=8)
+    fig.savefig(path, dpi=300)
     plt.close(fig)
 
 
@@ -469,12 +531,11 @@ def main(argv=None):
     sel, best, cells = assemble(a.out)
     best.to_csv(os.path.join(res, "per_point_best.csv"), index=False, float_format="%.3f")
     cells.to_csv(os.path.join(res, "per_point_cell.csv"), index=False, float_format="%.3f")
-    mt_b = metric_table(best, "best")
-    mt_c = metric_table(cells, "cell")
-    mt = pd.concat([mt_b, mt_c], ignore_index=True)
+    mt = pd.concat([metric_table(best, "best"), metric_table(cells, "cell")], ignore_index=True)
     mt.to_csv(os.path.join(res, "metrics.csv"), index=False, float_format="%.4f")
-    psum = pd.read_csv(os.path.join(a.out, "points_summary.csv")) if os.path.exists(
-        os.path.join(a.out, "points_summary.csv")) else None
+    dt = directivity_table(cells)
+    dt.to_csv(os.path.join(res, "directivity.csv"), index=False, float_format="%.3f")
+    psum = pd.read_csv(os.path.join(a.out, "points_summary.csv"))
     for s in sel["sites"]:
         mp = os.path.join(a.out, "sites", s["label"], "base", "site_meta.json")
         if os.path.exists(mp):
@@ -483,60 +544,69 @@ def main(argv=None):
     xc = pd.concat(xparts, ignore_index=True) if xparts else None
     if xc is not None:
         xc.to_csv(os.path.join(res, "crosscheck.csv"), index=False, float_format="%.6f")
+    done = set(best["site"].unique())
+    sel_done = dict(sel, sites=[s for s in sel["sites"] if s["label"] in done])
 
-    with open(os.path.join(tdir, "vienna_sites.tex"), "w") as fh:
-        fh.write(tex_sites(sel, psum, "tab:vienna_sites",
-                           "Selected n78 sites of the Vienna drive-test dataset and their Gazebo worlds. BCF: building "
-                           "coverage fraction within 300\\,m; $\\bar{h}_\\mathrm{b}$: mean building height; "
-                           "$\\Delta z$: terrain relief (95th$-$5th percentile of the ground height within 600\\,m); "
-                           "$h_\\mathrm{BS}$: antenna height used ($^\\dagger$raised to 3\\,m above the host roof); "
-                           "Boxes: AABB obstacles in the world; Bins: 10\\,m local-mean measurement bins; "
-                           "LOS: share of bins with geometric line of sight; $\\tilde{d}$: median 2D distance."))
-    with open(os.path.join(tdir, "vienna_results.tex"), "w") as fh:
-        fh.write(tex_results(mt, "best", "tab:vienna_results",
-                             "Simulated versus measured path loss for the best-serving cell of each site (10\\,m "
-                             "bins, all sites pooled). $\\hat{C}$: fitted effective antenna gain (mean of "
-                             "PL$_\\mathrm{sim}-L_\\mathrm{meas}$); all other columns use a leave-one-site-out "
-                             "estimate of $C$. ME: mean error; SD: standard deviation of the error; Corr.: Pearson "
-                             "correlation; Acc.: Eq.~(4.1)."))
-    with open(os.path.join(tdir, "vienna_losnlos.tex"), "w") as fh:
-        fh.write(tex_losnlos(mt, "best", "tab:vienna_losnlos",
-                             "Error statistics split by geometric line of sight between the gNB and the bin "
-                             "(best-serving cell, leave-one-site-out offset)."))
-    with open(os.path.join(tdir, "vienna_persite.tex"), "w") as fh:
-        fh.write(tex_persite(mt, "best", sel, "tab:vienna_persite",
-                             "Per-site error SD / ME (dB) of the thesis configuration (best-serving cell, "
-                             "leave-one-site-out offset).", "base"))
-    with open(os.path.join(tdir, "vienna_persite_ext.tex"), "w") as fh:
-        fh.write(tex_persite(mt, "best", sel, "tab:vienna_persite_ext",
-                             "Per-site error SD / ME (dB) of the extended configuration (best-serving cell, "
-                             "leave-one-site-out offset).", "ext"))
-    with open(os.path.join(tdir, "vienna_cells.tex"), "w") as fh:
-        fh.write(tex_cells(mt, mt, "tab:vienna_cells",
-                           "Effect of the antenna model: error SD (dB) and correlation for the best-serving cell "
-                           "and for every detected cell, with omnidirectional antennas (thesis) and the "
-                           "TR~38.901 sector pattern at the estimated azimuths (extended)."))
+    tabs = {
+        "vienna_sites": tex_sites(
+            sel_done, psum, "Vienna n78 sites used for the validation and their Gazebo worlds. BCF: building coverage "
+            "fraction within 300\\,m; $\\bar{h}_\\mathrm{b}$: mean building height; $\\Delta z$: terrain relief "
+            "(95th minus 5th percentile of the ground height within 600\\,m); $h_\\mathrm{BS}$: antenna height; "
+            "Cells: n78 sectors of the gNB (in brackets: sectors with an azimuth from the dataset); Boxes: AABB "
+            "obstacles in the world; Bins: 10\\,m measurement bins; LOS: share of bins with geometric line of sight; "
+            "$\\tilde{d}$: median gNB--bin distance.", "tab:vienna_sites"),
+        "vienna_results": tex_results(
+            mt, "Plugin path loss versus measured path loss in the thesis configuration (omnidirectional gNBs, "
+            "original ray tracer), best-serving cell per 10\\,m bin, all sites pooled. Valid: share of bins with a "
+            "prediction above the plugin's $-150$\\,dBm floor; $\\hat{C}$: effective antenna gain implied by the "
+            "model; ME, MAE, RMSE, SD: mean, mean absolute, root-mean-square error and standard deviation of the "
+            "error after a leave-one-site-out offset; Corr.: Pearson correlation; $\\pm$6\\,dB: share of bins within "
+            "6\\,dB; Acc.: Eq.~(4.1).", "tab:vienna_results"),
+        "vienna_losnlos": tex_losnlos(
+            mt, "Error statistics of the thesis configuration split by geometric line of sight between the gNB "
+            "antenna and the bin in the Gazebo world (best-serving cell, leave-one-site-out offset). A superscript "
+            "gives the share of valid bins where it is below 100\\,\\%.", "tab:vienna_losnlos"),
+        "vienna_variants": tex_variants(
+            mt, "Effect of the opt-in plugin extensions (best-serving cell). Thesis: omnidirectional gNBs and the "
+            "original single-bounce ray tracer; Strict refl.: reflections only from front faces with both legs "
+            "unobstructed; Sector pattern: TR~38.901 pattern (HPBW 65$^\\circ$, 30\\,dB) at each cell's azimuth. "
+            "A superscript gives the share of valid bins where it is below 100\\,\\%.", "tab:vienna_variants"),
+        "vienna_cells": tex_cells(
+            mt, "Antenna model: error SD (dB) and correlation for the best-serving cell and for every detected "
+            "cell, with omnidirectional gNBs and with the TR~38.901 sector pattern (original ray tracer in both).",
+            "tab:vienna_cells"),
+        "vienna_persite": tex_persite(
+            mt, sel_done, "Error SD (ME) in dB per site, thesis configuration, best-serving cell, leave-one-site-out "
+            "offset. $^\\ast$: statistics over the valid bins only.", "tab:vienna_persite"),
+    }
+    for k, txt in tabs.items():
+        with open(os.path.join(tdir, k + ".tex"), "w") as fh:
+            fh.write(txt)
 
     plt = setup_mpl()
-    fig_scatter(plt, best, "base", os.path.join(fdir, "vienna_scatter_base.pdf"))
-    fig_scatter(plt, best, "ext", os.path.join(fdir, "vienna_scatter_ext.pdf"))
-    fig_cdf(plt, best, os.path.join(fdir, "vienna_error_cdf.pdf"))
+    fig_scatter(plt, best, "base", os.path.join(fdir, "vienna_scatter.pdf"))
+    fig_cdf(plt, best, os.path.join(fdir, "vienna_error_cdf.pdf"),
+            variants=[v for v in ("base", "ext") if (best["variant"] == v).any()])
     fig_distance(plt, best, "base", os.path.join(fdir, "vienna_error_distance.pdf"))
-    fig_site_maps(plt, a.out, sel, best, a.map_model, "base", os.path.join(fdir, "vienna_site_maps.pdf"))
-    fig_overview(plt, a.out, sel, os.path.join(fdir, "vienna_overview.pdf"))
+    fig_directivity(plt, dt, os.path.join(fdir, "vienna_directivity.pdf"))
+    fig_site_maps(plt, a.out, sel_done, best, a.map_model, "base", os.path.join(fdir, "vienna_site_maps.pdf"))
 
-    summ = {"sites": [{k: s.get(k) for k in ("label", "gnb", "cls", "bcf", "h_mean", "h_est", "h_used", "boxes")}
-                      for s in sel["sites"]],
+    summ = {"sites": [{k: s.get(k) for k in ("label", "gnb_id", "cls", "bcf", "h_mean", "h_est", "h_used", "boxes",
+                                             "relief_m")} for s in sel_done["sites"]],
+            "dropped_sites": [s["label"] for s in sel["sites"] if s["label"] not in done] + [
+                d.get("label") for d in sel.get("dropped", [])],
             "n_points_best": int(best[(best["variant"] == "base") & (best["model"] == "3gpp_uma")].shape[0]),
             "n_points_cell": int(cells[(cells["variant"] == "base") & (cells["model"] == "3gpp_uma")].shape[0]),
             "height_fixes": sel.get("height_fixes", []),
             "crosscheck_max_abs_diff_db": None if xc is None else float(xc["max_abs_diff_db"].max()),
-            "crosscheck_points": None if xc is None else int(xc.groupby(["site", "variant", "model"])["n"].max().sum())}
+            "crosscheck_rows": None if xc is None else int(xc["n"].sum())}
     with open(os.path.join(res, "summary.json"), "w") as fh:
         json.dump(summ, fh, indent=1, default=str)
-    show = mt[(mt["group"].isin(["all", "LOS", "NLOS"]))][["aggregation", "variant", "model", "group", "n", "C", "me",
-                                                           "mae", "rmse", "sd", "r", "w6", "acc", "valid"]]
+    show = mt[(mt["group"].isin(["all", "LOS", "NLOS"]))][["aggregation", "variant", "model", "group", "n_all", "valid",
+                                                           "C", "me", "mae", "rmse", "sd", "r", "w6", "acc"]]
+    pd.set_option("display.width", 250)
     print(show.round(2).to_string(index=False))
+    print(dt.round(2).to_string(index=False))
     print(json.dumps(summ, indent=1, default=str))
 
 

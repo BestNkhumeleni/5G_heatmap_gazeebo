@@ -106,7 +106,7 @@ jobs:
         with:
           name: vienna-prepared
           path: out/vienna
-      - name: Plugin runs (thesis configuration and extended configuration)
+      - name: Plugin runs (thesis configuration and the three opt-in variants)
         shell: bash
         env:
           IGN_IP: 127.0.0.1
@@ -114,7 +114,7 @@ jobs:
           SITE: ${{ matrix.site }}
         run: |
           D=out/vienna/sites/$SITE
-          for v in base ext; do
+          for v in base strict sector ext; do
             start=$(date +%s)
             bash validation/vienna/run_plugin.sh "$D/$v" "$D/points.csv" "$D/pred_$v.csv"
             echo "$v $(( $(date +%s) - start )) s" | tee -a "$D/runtime.txt"
@@ -175,14 +175,14 @@ jobs:
           cp out/vienna/sites_selected.json out/vienna/site_ranking.csv out/vienna/points_summary.csv "$R/vienna/" || true
           for d in out/vienna/sites/*/; do
             s=$(basename "$d"); mkdir -p "$R/vienna/sites/$s"
-            for f in points.csv meas.csv pred_base.csv pred_ext.csv crosscheck.csv runtime.txt base.json ext.json; do
-              if [ -f "$d/$f" ]; then gzip -c "$d/$f" > "$R/vienna/sites/$s/$f.gz"; fi
+            for f in "$d"/points.csv "$d"/meas.csv "$d"/crosscheck.csv "$d"/runtime.txt "$d"/pred_*.csv "$d"/*.json; do
+              if [ -f "$f" ]; then gzip -c "$f" > "$R/vienna/sites/$s/$(basename "$f").gz"; fi
             done
-            for v in base ext; do
+            for v in base strict sector ext; do
               mkdir -p "$R/vienna/sites/$s/$v"
-              for f in site_meta.json boxes.csv gazebo.log; do if [ -f "$d/$v/$f" ]; then cp "$d/$v/$f" "$R/vienna/sites/$s/$v/"; fi; done
-              cp "$d/$v"/*.sdf "$R/vienna/sites/$s/$v/" 2>/dev/null || true
+              if [ -f "$d/$v/site_meta.json" ]; then cp "$d/$v/site_meta.json" "$R/vienna/sites/$s/$v/"; fi
             done
+            if [ -f "$d/base/boxes.csv" ]; then gzip -c "$d/base/boxes.csv" > "$R/vienna/sites/$s/base/boxes.csv.gz"; fi
           done
           cd "$R"
           git init -q -b vienna-validation-results

@@ -8,9 +8,11 @@ Stages (each writes into --out, default out/vienna):
            collect ALL its n78 cells (sectors) seen by the scanner, count the 10 m bins with data at
            50-600 m, describe the surroundings from the dataset's city model (BKM building heights,
            GLM terrain) and keep every site with enough data
-  worlds   two Gazebo worlds per site with validation/make_world.py (OSM footprints, BKM heights)
-             base: thesis configuration - omnidirectional gNB, original ray tracer
-             ext : opt-in extensions - TR 38.901 sector pattern per cell, strict reflections
+  worlds   four Gazebo worlds per site with validation/make_world.py (OSM footprints, BKM heights)
+             base  : thesis configuration - omnidirectional gNB, original ray tracer
+             strict: omnidirectional, strict reflections
+             sector: TR 38.901 sector pattern per cell, original ray tracer
+             ext   : sector pattern and strict reflections
   points   10 m local means of the scanner's SS-RSRP (best SSB beam per snapshot) per cell, the
            query points, and geometric LOS flags
   xcheck   recompute a random subset of the plugin's answers with the Python reference
@@ -46,6 +48,11 @@ N78 = (620000, 653333)
 P_TX_PLUGIN = 60.0          # dBm, keeps every prediction above the plugin's -150 dBm floor
 RX_H = 1.5                  # scanner antennas on the car roof
 MODELS = ["free_space", "3gpp_umi", "3gpp_uma", "3gpp_rma", "ray_tracing", "hybrid"]
+# world variants: name -> (TR 38.901 sector pattern per cell, strict reflections)
+VARIANTS = {"base": (False, False),      # thesis configuration
+            "strict": (False, True),
+            "sector": (True, False),
+            "ext": (True, True)}
 
 
 # --------------------------------------------------------------------------------------
@@ -310,8 +317,8 @@ def world_cfg(s, sel, variant, h_used, half):
         "height_raster": sel.get("bkm"), "ground_raster": sel.get("glm"), "raster_stat": "median",
         "raster_mode": "relative",
         "gnbs": gn, "max_gnbs": 20,
-        "sectors": variant == "ext", "sector_hpbw_deg": 65.0,
-        "rt_strict_reflections": variant == "ext", "use_sdf_materials": False,
+        "sectors": VARIANTS[variant][0], "sector_hpbw_deg": 65.0,
+        "rt_strict_reflections": VARIANTS[variant][1], "use_sdf_materials": False,
         "data_links": {"dataset": "Vienna 4G/5G Drive-Test Dataset, TU Wien, https://doi.org/10.5281/zenodo.21372657 (CC BY 4.0)",
                        "heights": "Stadtvermessung Wien - Baukoerpermodell (LOD1.4), Open Government Data Wien (CC BY 4.0)"},
     }
@@ -355,7 +362,7 @@ def build_site_worlds(a, sel, s, fixes):
         osm = cached
         print(f"  {s['label']}: OSM data from cache {cached}")
     for attempt in range(2):
-        for variant in ("base", "ext"):
+        for variant in VARIANTS:
             cfg = world_cfg(s, sel, variant, h, a.half_size)
             cp = os.path.join(d, f"{variant}.json")
             with open(cp, "w", encoding="utf-8") as fh:
@@ -398,7 +405,7 @@ def stage_points(a):
     for s in sel["sites"]:
         d = site_dir(a.out, s)
         meta = json.load(open(os.path.join(d, "base", "site_meta.json"), encoding="utf-8"))
-        meta_e = json.load(open(os.path.join(d, "ext", "site_meta.json"), encoding="utf-8"))
+        metas = {v: json.load(open(os.path.join(d, v, "site_meta.json"), encoding="utf-8")) for v in VARIANTS}
         fr = meta["frame"]
         frame = geo.LocalFrame(fr["lat0"], fr["lon0"], fr.get("h0", 0.0), fr["rotation_deg"])
         half = float(meta["half_size_m"])
@@ -447,12 +454,11 @@ def stage_points(a):
         best = m.loc[m.groupby("point_id")["rsrp_dbm"].idxmax(), ["point_id", "pci"]]
         m = m.merge(best.rename(columns={"pci": "best_pci"}), on="point_id")
         m["is_best"] = (m["pci"] == m["best_pci"]).astype(int)
-        names_b = {str(x["site_id"]): x["plugin_names"][0] for x in meta["sites"]}
-        names_e = {str(x["site_id"]): x["plugin_names"][0] for x in meta_e["sites"]}
-        m["gnb_base"] = m["pci"].map(lambda p: names_b.get(f"c{p}"))
-        m["gnb_ext"] = m["pci"].map(lambda p: names_e.get(f"c{p}"))
-        m[["point_id", "pci", "n", "rsrp_dbm", "rsrp_med", "rsrp_std", "sinr", "pref_dbm", "L_db", "is_best",
-           "gnb_base", "gnb_ext"]].to_csv(os.path.join(d, "meas.csv"), index=False, float_format="%.3f")
+        for v, mv in metas.items():
+            names = {str(x["site_id"]): x["plugin_names"][0] for x in mv["sites"]}
+            m[f"gnb_{v}"] = m["pci"].map(lambda p, names=names: names.get(f"c{p}"))
+        m[["point_id", "pci", "n", "rsrp_dbm", "rsrp_med", "rsrp_std", "sinr", "pref_dbm", "L_db", "is_best"] +
+          [f"gnb_{v}" for v in metas]].to_csv(os.path.join(d, "meas.csv"), index=False, float_format="%.3f")
         info = dict(site=s["label"], samples=len(g), points=len(pos), cell_bins=len(m), dropped_inside=n_inside,
                     los_frac=float(pos["los"].mean()) if len(pos) else 0.0,
                     d_med=float(pos["d2d_m"].median()) if len(pos) else 0.0,
@@ -478,7 +484,7 @@ def stage_xcheck(a):
         sub = pts.iloc[np.sort(rng.choice(len(pts), size=min(a.n, len(pts)), replace=False))]
         sp = os.path.join(d, "xcheck_points.csv")
         sub.to_csv(sp, index=False)
-        for variant in ("base", "ext"):
+        for variant in VARIANTS:
             pp = os.path.join(d, f"pred_{variant}.csv")
             if not os.path.exists(pp):
                 continue
