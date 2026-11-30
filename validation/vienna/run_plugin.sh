@@ -45,6 +45,6 @@ if [ "$seen" != "$EXPECTED" ]; then
     echo "Plugin reports obstacles='${seen:-none}', world has $EXPECTED"; tail -n 40 "$WORLD_DIR/gazebo.log"; exit 1
 fi
 echo "[$(date +%T)] plugin ready ($seen obstacles): $(echo "$st" | tr -d '\n' | cut -c1-300)"
-python3 "$VAL/query_plugin.py" --world-dir "$WORLD_DIR" --points "$POINTS" --models "$MODELS" --out "$OUT" \
+python3 "$VAL/query_plugin.py" --ign "$IGN" --world-dir "$WORLD_DIR" --points "$POINTS" --models "$MODELS" --out "$OUT" \
     --mode batch --batch-timeout 5400
 echo "[$(date +%T)] $(($(wc -l < "$OUT") - 1)) rows -> $OUT"

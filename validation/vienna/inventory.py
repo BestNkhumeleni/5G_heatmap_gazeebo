@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Second inventory pass: how scanner detections map onto the estimated n78 gNBs, beams per
+"""Inventory of the dataset: how scanner detections map onto the estimated n78 gNBs, beams per
 snapshot, transmit reference power (from the handset's path loss) and the city-model rasters.
 
-  python3 validation/vienna/explore2.py --data data/vienna --city data/city
+  python3 validation/vienna/inventory.py --data data/vienna --city data/city
 """
 from __future__ import annotations
 

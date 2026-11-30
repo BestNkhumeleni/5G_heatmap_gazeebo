@@ -18,6 +18,7 @@ Two aggregations:
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import math
 import os
@@ -30,7 +31,7 @@ MODEL_ORDER = ["free_space", "3gpp_umi", "3gpp_uma", "3gpp_rma", "ray_tracing", 
 LABEL = {"free_space": "Free Space", "3gpp_umi": "3GPP UMi", "3gpp_uma": "3GPP UMa", "3gpp_rma": "3GPP RMa",
          "ray_tracing": "Ray Tracing", "hybrid": "Hybrid"}
 VARIANT_LABEL = {"base": "Thesis configuration", "ext": "Extended configuration"}
-DIST_EDGES = [50, 100, 150, 200, 300, 400, 500]
+DIST_EDGES = [50, 100, 150, 200, 300, 400, 500, 600]
 
 
 # --------------------------------------------------------------------------------------
@@ -269,15 +270,16 @@ def tex_sites(sel, psum, label, caption):
     ps = psum.set_index("site") if psum is not None else None
     L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
          f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{llrrrrrrrr}", "\\toprule",
-         "Site & Morphology & BCF & $\\bar{h}_\\mathrm{b}$ & $h_\\mathrm{BS}$ & Cells & Boxes & Bins & LOS & $\\tilde{d}$ \\\\",
-         " & & (\\%) & (m) & (m) & & & & (\\%) & (m) \\\\", "\\midrule"]
+         "\\begin{tabular}{llrrrrrrrrr}", "\\toprule",
+         "Site & Morphology & BCF & $\\bar{h}_\\mathrm{b}$ & $\\Delta z$ & $h_\\mathrm{BS}$ & Cells & Boxes & Bins & LOS & $\\tilde{d}$ \\\\",
+         " & & (\\%) & (m) & (m) & (m) & & & & (\\%) & (m) \\\\", "\\midrule"]
     for s in sel["sites"]:
         if ps is None or s["label"] not in ps.index:
             continue
         p = ps.loc[s["label"]]
         h = f"{s['h_used']:.0f}" + ("$^\\dagger$" if abs(s["h_used"] - s["h_est"]) > 0.05 else "")
-        L.append(f"{s['label']} & {s['cls']} & {100 * s['bcf']:.0f} & {s['h_mean']:.1f} & {h} & {len(s['cells'])} & "
+        L.append(f"{s['label']} & {s['cls']} & {100 * s['bcf']:.0f} & {s['h_mean']:.1f} & {s.get('relief_m') or 0:.0f} & {h} & "
+                 f"{len(s['cells'])} & "
                  f"{int(s.get('boxes', 0))} & {int(p['points'])} & {100 * p['los_frac']:.0f} & {p['d_med']:.0f} \\\\")
     L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
     return "\n".join(L) + "\n"
@@ -399,7 +401,7 @@ def fig_site_maps(plt, out, sel, best, model, v, path, ncols=3):
             yaw = math.radians((90.0 - c["azimuth_deg"]) - meta["frame"]["rotation_deg"])
             ax.annotate("", xy=(120 * math.cos(yaw), 120 * math.sin(yaw)), xytext=(0, 0),
                         arrowprops=dict(arrowstyle="->", lw=0.9, color="k"), zorder=4)
-        h = 520
+        h = 620
         ax.set_xlim(-h, h)
         ax.set_ylim(-h, h)
         ax.set_aspect("equal")
@@ -463,12 +465,16 @@ def main(argv=None):
         mp = os.path.join(a.out, "sites", s["label"], "base", "site_meta.json")
         if os.path.exists(mp):
             s["boxes"] = json.load(open(mp, encoding="utf-8"))["counts"]["building_boxes"]
-    xc = pd.read_csv(os.path.join(a.out, "crosscheck.csv")) if os.path.exists(os.path.join(a.out, "crosscheck.csv")) else None
+    xparts = [pd.read_csv(p) for p in sorted(glob.glob(os.path.join(a.out, "sites", "*", "crosscheck.csv")))]
+    xc = pd.concat(xparts, ignore_index=True) if xparts else None
+    if xc is not None:
+        xc.to_csv(os.path.join(res, "crosscheck.csv"), index=False, float_format="%.6f")
 
     with open(os.path.join(tdir, "vienna_sites.tex"), "w") as fh:
         fh.write(tex_sites(sel, psum, "tab:vienna_sites",
                            "Selected n78 sites of the Vienna drive-test dataset and their Gazebo worlds. BCF: building "
                            "coverage fraction within 300\\,m; $\\bar{h}_\\mathrm{b}$: mean building height; "
+                           "$\\Delta z$: terrain relief (95th$-$5th percentile of the ground height within 600\\,m); "
                            "$h_\\mathrm{BS}$: antenna height used ($^\\dagger$raised to 3\\,m above the host roof); "
                            "Boxes: AABB obstacles in the world; Bins: 10\\,m local-mean measurement bins; "
                            "LOS: share of bins with geometric line of sight; $\\tilde{d}$: median 2D distance."))

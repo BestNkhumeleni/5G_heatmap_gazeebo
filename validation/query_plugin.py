@@ -232,6 +232,8 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=4, help="parallel publishers")
     ap.add_argument("--settle", type=float, default=1.5, help="seconds to wait after model/config changes")
     ap.add_argument("--limit", type=int, default=0, help="only the first N points (quick test)")
+    ap.add_argument("--batch-timeout", type=float, default=0.0,
+                    help="seconds to wait for a batch answer (default: max(120, 0.05 s per point and model))")
     ap.add_argument("--mode", choices=["auto", "batch", "topic"], default="auto",
                     help="batch = one /gnb/heatmap/query_file request (plugin with batch support); "
                          "topic = one query_position message per point; auto = batch when available")
@@ -267,7 +269,7 @@ def main(argv=None):
         for p in uniq:
             p["rx_h"] = p.get("rx_h") or default_h
         n = len(uniq) * len(models_list)
-        run_batch(a.ign, uniq, models_list, out, timeout_s=max(120.0, 0.05 * n))
+        run_batch(a.ign, uniq, models_list, out, timeout_s=a.batch_timeout or max(120.0, 0.05 * n))
         print(f"wrote {out}")
         return
 
