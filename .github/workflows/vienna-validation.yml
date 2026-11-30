@@ -1,0 +1,49 @@
+name: vienna-validation
+
+# Real-world validation of the HeatmapPlugin against the Vienna 4G/5G Drive-Test Dataset
+# (TU Wien, Zenodo 10.5281/zenodo.21372657, CC BY 4.0). Runs on pushes to this branch and on demand.
+on:
+  push:
+    branches: [vienna-validation]
+  workflow_dispatch:
+
+jobs:
+  explore:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the dataset download
+        uses: actions/cache@v4
+        with:
+          path: data/zenodo
+          key: vienna-zenodo-21372657-v1
+
+      - name: Download dataset from Zenodo
+        run: bash validation/vienna/fetch_dataset.sh data/zenodo
+
+      - name: Unpack
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full > /dev/null
+          mkdir -p data/vienna
+          for z in data/zenodo/*.zip; do
+            echo "== $z"; unzip -l "$z" | tail -n 80
+            unzip -q -o "$z" -d data/vienna
+          done
+          df -h . | tail -n 1; free -g | head -n 2
+
+      - name: Python packages
+        run: python3 -m pip install --quiet pandas pyarrow rasterio pyproj
+
+      - name: Explore
+        shell: bash
+        run: python3 validation/vienna/explore.py data/vienna --city-dir data/city 2>&1 | tee explore.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vienna-explore
+          path: explore.log
