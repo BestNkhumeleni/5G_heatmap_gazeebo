@@ -405,6 +405,11 @@ def build_boxes(feats, frame, cfg, half, hr=None, gr=None):
                 rh = raster_height(polys, frame, hr, gr, cfg["raster_stat"], cfg.get("raster_mode", "auto"))
                 if rh is not None:
                     h, src = rh, "raster"
+                    if h < hmin + 1.0:      # raster roof below the OSM min_height (overhang/bridge part):
+                        hmin = 0.0          # model it as a solid block from the ground
+            if h - hmin < 0.5:              # degenerate part - a zero-height box crashes DART
+                stats["skipped"] += 1
+                continue
             rects, cov, _area = geo.footprint_to_rects(polys, max_boxes=maxb, min_coverage=mincov)
             if not rects:
                 stats["skipped"] += 1

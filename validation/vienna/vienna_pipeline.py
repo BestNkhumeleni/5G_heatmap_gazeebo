@@ -29,6 +29,7 @@ import glob
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 
@@ -349,6 +350,10 @@ def build_site_worlds(a, sel, s, fixes):
     os.makedirs(d, exist_ok=True)
     h = float(s["h_est"])
     osm = a.osm_file
+    cached = os.path.join(a.osm_cache, f"gnb{s['gnb_id']}_half{a.half_size:.0f}.json") if a.osm_cache else None
+    if osm is None and cached and os.path.exists(cached):
+        osm = cached
+        print(f"  {s['label']}: OSM data from cache {cached}")
     for attempt in range(2):
         for variant in ("base", "ext"):
             cfg = world_cfg(s, sel, variant, h, a.half_size)
@@ -361,6 +366,9 @@ def build_site_worlds(a, sel, s, fixes):
             make_world.main(argv)
             if variant == "base" and osm is None:
                 osm = os.path.join(d, "base", "osm_raw.json")
+                if cached:
+                    os.makedirs(a.osm_cache, exist_ok=True)
+                    shutil.copyfile(osm, cached)
                 time.sleep(2.0)            # be gentle with the public Overpass server
         roof = host_roof(os.path.join(d, "base"))
         if attempt == 0 and roof > h - 1.0:
@@ -510,6 +518,7 @@ def main(argv=None):
     ap.add_argument("--max-sites", type=int, default=14)
     ap.add_argument("--n", type=int, default=40, help="xcheck: points per site")
     ap.add_argument("--only", help="xcheck: only this site label (writes sites/<label>/crosscheck.csv)")
+    ap.add_argument("--osm-cache", help="worlds: keep/reuse the Overpass downloads here (one file per site)")
     ap.add_argument("--no-city", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--osm-file", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)

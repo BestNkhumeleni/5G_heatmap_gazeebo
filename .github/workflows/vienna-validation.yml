@@ -53,11 +53,17 @@ jobs:
       - name: Python packages
         run: python3 -m pip install --quiet pandas pyarrow rasterio pyproj matplotlib
 
+      - name: Cache the OpenStreetMap downloads (same geometry on every re-run)
+        uses: actions/cache@v4
+        with:
+          path: data/osm_cache
+          key: vienna-osm-620m-v1
+
       - name: Select sites
         run: python3 validation/vienna/vienna_pipeline.py select --data data/vienna --city data/city --out out/vienna
 
       - name: Build worlds (OSM footprints + BKM heights)
-        run: python3 validation/vienna/vienna_pipeline.py worlds --out out/vienna
+        run: python3 validation/vienna/vienna_pipeline.py worlds --out out/vienna --osm-cache data/osm_cache
 
       - name: Measurement bins and query points
         run: python3 validation/vienna/vienna_pipeline.py points --data data/vienna --out out/vienna

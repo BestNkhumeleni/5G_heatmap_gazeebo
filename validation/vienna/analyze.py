@@ -101,10 +101,14 @@ def _plugin_name(site_dir, v, pci):
 
 
 def calibrate(df):
-    """Leave-one-site-out estimate of the constant C per (variant, model)."""
+    """Leave-one-site-out estimate of the constant C per (variant, model).
+
+    Bins where the plugin returned its -150 dBm floor carry no path-loss value (the model predicts
+    no usable signal); they are counted in `valid` but excluded from C and from the error metrics."""
     df = df.copy()
     df["C"] = np.nan
-    for _key, g in df.groupby(["variant", "model"]):
+    ok = ~df["floored"].astype(bool)
+    for _key, g in df[ok].groupby(["variant", "model"]):
         tot, n = g["e_raw"].sum(), len(g)
         for _s, gs in g.groupby("site"):
             rest = n - len(gs)
@@ -115,18 +119,23 @@ def calibrate(df):
 
 
 def metrics(g):
-    e = g["e"].to_numpy(float)
+    n_all = len(g)
+    v = g[~g["floored"].astype(bool)]
+    e = v["e"].to_numpy(float)
     n = len(e)
-    if n < 3:
+    if n_all < 3:
         return None
-    sim, ref = g["pl_sim"].to_numpy(float), g["L_db"].to_numpy(float)
+    out = dict(n=n, n_all=n_all, valid=100.0 * n / n_all)
+    if n < 3:
+        return out | dict(C=np.nan, me=np.nan, mae=np.nan, rmse=np.nan, sd=np.nan, r=np.nan, w3=np.nan,
+                          w6=np.nan, w10=np.nan, acc=np.nan)
+    sim, ref = v["pl_sim"].to_numpy(float), v["L_db"].to_numpy(float)
     r = float(np.corrcoef(sim, ref)[0, 1]) if sim.std() > 0 and ref.std() > 0 else float("nan")
-    return dict(n=n, C=float(g["e_raw"].mean()), me=float(e.mean()), mae=float(np.abs(e).mean()),
-                rmse=float(math.sqrt((e ** 2).mean())), sd=float(e.std(ddof=1)), r=r,
-                w3=100.0 * float((np.abs(e) <= 3).mean()), w6=100.0 * float((np.abs(e) <= 6).mean()),
-                w10=100.0 * float((np.abs(e) <= 10).mean()),
-                acc=float((100.0 * (1.0 - np.abs(e) / np.abs(g["pl_ref"].to_numpy(float)))).mean()),
-                floored=100.0 * float(g["floored"].mean()))
+    return out | dict(C=float(v["e_raw"].mean()), me=float(e.mean()), mae=float(np.abs(e).mean()),
+                      rmse=float(math.sqrt((e ** 2).mean())), sd=float(e.std(ddof=1)), r=r,
+                      w3=100.0 * float((np.abs(e) <= 3).mean()), w6=100.0 * float((np.abs(e) <= 6).mean()),
+                      w10=100.0 * float((np.abs(e) <= 10).mean()),
+                      acc=float((100.0 * (1.0 - np.abs(e) / np.abs(v["pl_ref"].to_numpy(float)))).mean()))
 
 
 def metric_table(df, agg):
@@ -172,9 +181,9 @@ def models_present(mt):
 def tex_results(mt, agg, label, caption):
     L = ["\\begin{table}[htbp]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
          f"\\caption{{{caption}}}", f"\\label{{{label}}}",
-         "\\begin{tabular}{llrrrrrrrr}", "\\toprule",
-         "Configuration & Model & $\\hat{C}$ & ME & MAE & RMSE & SD & Corr. & $\\pm$6\\,dB & Acc. \\\\",
-         " & & (dB) & (dB) & (dB) & (dB) & (dB) & & (\\%) & (\\%) \\\\", "\\midrule"]
+         "\\begin{tabular}{llrrrrrrrrr}", "\\toprule",
+         "Configuration & Model & Valid & $\\hat{C}$ & ME & MAE & RMSE & SD & Corr. & $\\pm$6\\,dB & Acc. \\\\",
+         " & & (\\%) & (dB) & (dB) & (dB) & (dB) & (dB) & & (\\%) & (\\%) \\\\", "\\midrule"]
     ms = models_present(mt)
     for vi, v in enumerate(("base", "ext")):
         if vi:
@@ -186,8 +195,9 @@ def tex_results(mt, agg, label, caption):
                 continue
             cfg = f"\\multirow{{{len(ms)}}}{{*}}{{\\shortstack[l]{{{VARIANT_LABEL[v].replace(' configuration', '')}\\\\configuration}}}}" if first else ""
             first = False
-            L.append(f"{cfg} & {LABEL[model]} & {f1(r.C)} & {fs(r.me)} & {f1(r.mae)} & {f1(r.rmse)} & {f1(r.sd)} & "
-                     f"{f2(r.r)} & {r.w6:.0f} & {f1(r.acc)} \\\\")
+            w6 = "--" if not np.isfinite(r.w6) else f"{r.w6:.0f}"
+            L.append(f"{cfg} & {LABEL[model]} & {r.valid:.0f} & {f1(r.C)} & {fs(r.me)} & {f1(r.mae)} & {f1(r.rmse)} & "
+                     f"{f1(r.sd)} & {f2(r.r)} & {w6} & {f1(r.acc)} \\\\")
     L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
     return "\n".join(L) + "\n"
 
@@ -228,8 +238,8 @@ def tex_persite(mt, agg, sel, label, caption, v):
         n = None
         for model in ms:
             r = pick(mt, agg, v, model, f"site={s['label']}")
-            cells.append("--" if r is None else f"{r.sd:.1f}/{r.me:+.1f}")
-            n = n or (None if r is None else int(r.n))
+            cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f}/{r.me:+.1f}")
+            n = n or (None if r is None else int(r.n_all))
         if n is None:
             continue
         L.append(f"{s['label']} & {s['cls']} & {n} & " + " & ".join(cells) + " \\\\")
@@ -237,8 +247,8 @@ def tex_persite(mt, agg, sel, label, caption, v):
     cells, n = [], None
     for model in ms:
         r = pick(mt, agg, v, model)
-        cells.append("--" if r is None else f"{r.sd:.1f}/{r.me:+.1f}")
-        n = n or (None if r is None else int(r.n))
+        cells.append("--" if r is None or not np.isfinite(r.sd) else f"{r.sd:.1f}/{r.me:+.1f}")
+        n = n or (None if r is None else int(r.n_all))
     L.append(f"All & & {n} & " + " & ".join(cells) + " \\\\")
     L += ["\\bottomrule", "\\end{tabular}", "\\end{table}"]
     return "\n".join(L) + "\n"
@@ -305,6 +315,7 @@ COLORS = {"free_space": "#7f7f7f", "3gpp_umi": "#1f77b4", "3gpp_uma": "#2ca02c",
 def fig_scatter(plt, df, v, path):
     ms = [m for m in MODEL_ORDER if m in set(df["model"])]
     fig, axes = plt.subplots(2, 3, figsize=(6.3, 4.4), sharex=True, sharey=True)
+    df = df[~df["floored"].astype(bool)]
     lo = np.nanpercentile(np.r_[df["pl_ref"], df["pl_sim"]], 0.5) - 3
     hi = np.nanpercentile(np.r_[df["pl_ref"], df["pl_sim"]], 99.5) + 3
     for ax, model in zip(axes.ravel(), ms):
@@ -339,8 +350,11 @@ def fig_cdf(plt, df, path):
             g = df[(df["variant"] == v) & (df["model"] == model)]
             if g.empty:
                 continue
-            e = np.sort(np.abs(g["e"].to_numpy()))
-            ax.plot(e, np.arange(1, len(e) + 1) / len(e), ls, color=COLORS[model], lw=1.2,
+            e = np.sort(np.abs(g["e"].dropna().to_numpy()))
+            if not len(e):
+                continue
+            # CDF over ALL bins: floor-clipped bins (no prediction) count as errors beyond the axis
+            ax.plot(e, np.arange(1, len(e) + 1) / len(g), ls, color=COLORS[model], lw=1.2,
                     label=f"{LABEL[model]} ({'thesis' if v == 'base' else 'extended'})")
     ax.axvline(6, color="k", lw=0.7, ls=":")
     ax.set_xlim(0, 30)
@@ -521,7 +535,7 @@ def main(argv=None):
     with open(os.path.join(res, "summary.json"), "w") as fh:
         json.dump(summ, fh, indent=1, default=str)
     show = mt[(mt["group"].isin(["all", "LOS", "NLOS"]))][["aggregation", "variant", "model", "group", "n", "C", "me",
-                                                           "mae", "rmse", "sd", "r", "w6", "acc", "floored"]]
+                                                           "mae", "rmse", "sd", "r", "w6", "acc", "valid"]]
     print(show.round(2).to_string(index=False))
     print(json.dumps(summ, indent=1, default=str))
 
